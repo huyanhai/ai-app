@@ -6,6 +6,7 @@ import {
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { previzReviewError } from '../../common/utils/previz-rules';
 
 const positionSchema = z.object({
   x: z.number().finite(),
@@ -252,8 +253,11 @@ export const normalizeAgentCanvas = (nodes: CanvasNode[], edges: CanvasEdge[]) =
     const storyboardTitle = String(storyboard.data?.title || '分镜图');
     const prompt = String(node.data?.draftText || node.data?.text || '');
     const promptWithoutFirstFramePrefix = prompt.replace(/^(?:参考首帧画面[^，,]*[，,]?\s*)+/, '');
+    const promptWithTimelineBreaks = promptWithoutFirstFramePrefix
+      .replace(/[；;]\s*(?=\[\d{2}:\d{2}-\d{2}:\d{2}\])/g, '\n')
+      .replace(/([^\n])\s*(?=\[\d{2}:\d{2}-\d{2}:\d{2}\])/g, '$1\n');
     const nextPrompt = prompt
-      ? `参考首帧画面${storyboardTitle}，${promptWithoutFirstFramePrefix}`
+      ? `参考首帧画面${storyboardTitle}，${promptWithTimelineBreaks}`
       : prompt;
     if (isVideoPrompt) {
       return {
@@ -282,22 +286,53 @@ export const normalizeAgentCanvas = (nodes: CanvasNode[], edges: CanvasEdge[]) =
       ...node,
       data: { ...node.data, text: nextPrompt, draftText: nextPrompt, draftState: undefined },
     };
+  }).map((node) => {
+    if (node.type !== 'videoNode' || node.data?.config?.durationTouched) return node;
+    const prompt = String(node.data?.draftText || node.data?.text || '');
+    const match = /(?<!总)时长\s*(\d+(?:\.\d+)?)\s*(?:秒|s(?![a-z]))/i.exec(prompt);
+    const duration = Number(match?.[1]);
+    if (!Number.isFinite(duration) || duration <= 0 || node.data?.config?.duration === duration) return node;
+    return {
+      ...node,
+      data: { ...node.data, config: { ...node.data?.config, duration } },
+    };
   });
   const normalizedEdges = normalizeAgentEdges(normalizedNodes, edges);
   for (const node of normalizedNodes) {
     if (node.type !== 'videoNode' || !node.parentId) continue;
     const storyboard = storyboards.get(node.parentId);
-    if (!storyboard || normalizedEdges.some((edge) =>
+    if (!storyboard) continue;
+    if (!normalizedEdges.some((edge) =>
       (edge.source === storyboard.id && edge.target === node.id) ||
       (edge.source === node.id && edge.target === storyboard.id),
-    )) continue;
-    normalizedEdges.push({
-      id: `agent-shot-video-${storyboard.id}-${node.id}`,
-      source: storyboard.id,
-      target: node.id,
-      sourceHandle: 'source-anchor',
-      targetHandle: 'target-anchor',
-    });
+    )) {
+      normalizedEdges.push({
+        id: `agent-shot-video-${storyboard.id}-${node.id}`,
+        source: storyboard.id,
+        target: node.id,
+        sourceHandle: 'source-anchor',
+        targetHandle: 'target-anchor',
+      });
+    }
+    const assetIds = normalizedEdges
+      .filter((edge) => edge.target === storyboard.id)
+      .map((edge) => edge.source)
+      .filter((id) => normalizedNodes.some((node) =>
+        node.id === id && (node.type === 'imageNode' || node.type === 'subjectNode'),
+      ));
+    for (const assetId of new Set(assetIds)) {
+      if (normalizedEdges.some((edge) =>
+        (edge.source === assetId && edge.target === node.id) ||
+        (edge.source === node.id && edge.target === assetId),
+      )) continue;
+      normalizedEdges.push({
+        id: `agent-asset-video-${assetId}-${node.id}`,
+        source: assetId,
+        target: node.id,
+        sourceHandle: 'source-anchor',
+        targetHandle: 'target-anchor',
+      });
+    }
   }
   return { nodes: normalizedNodes, edges: normalizedEdges };
 };
@@ -372,7 +407,7 @@ export class AgentCanvasService {
               throw new BadRequestException(`节点已存在：${id}`);
             const type = operation.node.type;
             const count = nodes.filter((node) => node.type === type).length;
-            nodes.push({
+            const createdNode: CanvasNode = {
               id,
               type,
               position: operation.node.position ?? { x: 0, y: 0 },
@@ -393,11 +428,33 @@ export class AgentCanvasService {
                   },
                 } : {}),
               },
-            });
+            };
+            const isFinalStoryboard = createdNode.type === 'imageNode' &&
+              (createdNode.data.production?.kind === 'storyboard' || String(createdNode.data.title || '').includes('分镜图'));
+            if (
+              (createdNode.type === 'videoNode' || isFinalStoryboard) &&
+              nodes.some((node) => node.data?.production?.previzScope === 'sequence')
+            ) {
+              createdNode.data.production = { ...createdNode.data.production, previzRequired: true };
+            }
+            const reviewError = previzReviewError(nodes, createdNode, true);
+            if (reviewError) throw new BadRequestException(reviewError);
+            nodes.push(createdNode);
           } else if (operation.action === 'update_node') {
             const node = this.requireNode(nodes, operation.id);
             if (operation.position) node.position = operation.position;
-            if (operation.data) node.data = { ...node.data, ...operation.data };
+            if (operation.data) {
+              node.data = { ...node.data, ...operation.data };
+              if (operation.data.text !== undefined || operation.data.draftText !== undefined) {
+                const nextText = operation.data.draftText ?? operation.data.text ?? '';
+                node.data.text = nextText;
+                node.data.draftText = nextText;
+                node.data.draftState = undefined;
+                if (node.data.production?.previzScope) {
+                  node.data.production = { ...node.data.production, reviewStatus: 'pending' };
+                }
+              }
+            }
           } else if (operation.action === 'delete_node') {
             this.requireNode(nodes, operation.id);
             nodes = nodes.filter((node) => node.id !== operation.id);

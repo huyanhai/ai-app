@@ -13,7 +13,7 @@ export function MessageAttachments({ items }: { items: AgentAttachmentDto[] }) {
       {items.map((item) => item.kind === "document" ? (
         <a key={item.asset_id} href={item.url} target="_blank" rel="noreferrer" aria-label={`打开文件：${item.name}`} className="rounded-xl outline-none hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-[#33a3ff]/60"><FileCard name={item.name} size={item.byte_size} className="pr-2.5" /></a>
       ) : (
-        <button key={item.asset_id} type="button" aria-label={`查看大图：${item.name}`} title={item.name} onClick={() => setPreview(item)} className="cursor-zoom-in overflow-hidden rounded-lg ring-1 ring-white/10 outline-none focus-visible:ring-2 focus-visible:ring-[#33a3ff]/60">
+        <button key={item.asset_id} type="button" aria-label={`查看大图：${item.name}`} title={item.name} onClick={() => setPreview(item)} className="cursor-zoom-in overflow-hidden rounded-lg border border-white/10 outline-none focus-visible:ring-2 focus-visible:ring-[#33a3ff]/60">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={item.url} alt={item.name} draggable={false} className="size-12 object-cover" />
         </button>

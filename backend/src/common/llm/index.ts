@@ -16,10 +16,12 @@ export const createChatModel = (
     maxRetries?: number;
     modelKwargs?: Record<string, unknown>;
   } = {},
-) =>
-  new ChatOpenAI({
+) => {
+  const params = JSON.parse(model.params || '{}');
+  return new ChatOpenAI({
     model: model.modelId,
     apiKey: model.apiKey,
+    useResponsesApi: params.api === 'responses',
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     streaming: options.streaming,
@@ -28,3 +30,4 @@ export const createChatModel = (
     modelKwargs: options.modelKwargs,
     configuration: { baseURL: model.baseURL },
   });
+};

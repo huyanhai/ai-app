@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { createChatModel } from '@/common/llm';
 import { ModelsService } from '../models/models.service';
 import { markProductionPromptAssets } from './production.prompt-assets';
+import { STORYBOARD_LAYOUT_RULE } from '@/common/llm/prompts/storyboard-image';
 import { prepareProductionAttachments } from './production.attachments';
 import { FileUploadDto } from '@/modules/ai/dto/stream.dto';
 import { extractTextFromContent } from '@/common/utils/message-utils';
@@ -901,6 +902,7 @@ targetDuration 存在时，全片镜头时长总和必须处于目标时长的 9
       })
       .stream([
         new SystemMessage(`你是分镜图提示词 Agent。根据已确认分镜逐镜设计静态关键帧图片提示词。
+${STORYBOARD_LAYOUT_RULE}
 保留所有场景 ID 和镜头 ID，不修改分镜内容，不生成视频提示词。提示词需要明确角色、场景、构图、景别、光线和统一视觉风格。存在 comedyRole 时，画面必须让 hook、reversal 或 callback 的关键因果可见，不能只写搞笑或夸张。
 visualPrompt 中每次出现角色名称或当前场景名称时，都必须写成纯文本标记“[名称]”，例如“[长颈鹿]弯下腰，[青蛙]在[非洲草原]呱呱叫”。只标记角色和场景，不标记道具，不使用 @ 符号。
 sceneAssets.referencePrompt 只用于生成独立场景资产，不得复制到 visualPrompt；尤其不得继承其中的无人、无动物、空景、禁止角色动作、固定机位或固定构图等约束。分镜只复用场景地点与环境设定，角色、动作、机位和构图以当前镜头为准。

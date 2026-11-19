@@ -20,6 +20,33 @@ export async function fakeModelProxy(answer = "好的") {
         "content-type": "text/event-stream",
         "x-agent-call-id": String(nextCallId++),
       });
+      if (req.url?.endsWith("/model/responses")) {
+        const response = {
+          id: "resp_x",
+          object: "response",
+          created_at: 1,
+          status: "completed",
+          model: "test-model",
+          output: [
+            {
+              id: "msg_x",
+              type: "message",
+              status: "completed",
+              role: "assistant",
+              content: [{ type: "output_text", text: answer, annotations: [] }],
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+        };
+        res.write(
+          `data: ${JSON.stringify({ type: "response.created", response: { ...response, status: "in_progress", output: [] } })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ type: "response.output_text.delta", item_id: "msg_x", output_index: 0, content_index: 0, delta: answer })}\n\n`,
+        );
+        res.end(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`);
+        return;
+      }
       const chunk = (delta: object, finish: string | null = null) =>
         `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
       res.write(chunk({ role: "assistant", content: answer }));

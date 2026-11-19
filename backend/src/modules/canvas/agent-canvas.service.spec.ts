@@ -135,6 +135,35 @@ describe('AgentCanvasService', () => {
     expect(JSON.parse(state.edges)).toEqual([]);
   });
 
+  it('keeps text and draft text synchronized when an agent overwrites a video prompt', async () => {
+    const { prisma, state } = makePrisma({
+      id: 'canvas-1',
+      nodes: JSON.stringify([
+        { id: 'group', type: 'group', position: { x: 0, y: 0 }, data: { title: '镜头02' } },
+        { id: 'storyboard', type: 'imageNode', parentId: 'group', position: { x: 0, y: 0 }, data: { title: '镜头02｜分镜图' } },
+        {
+          id: 'video', type: 'videoNode', parentId: 'group', position: { x: 0, y: 0 },
+          data: {
+            title: '镜头02｜视频', text: '旧提示词', draftText: '旧提示词', draftState: '{"old":true}',
+            config: { duration: 7 },
+          },
+        },
+      ]),
+      edges: '[]', past: '[]', future: '[]', viewport: null, revision: 3,
+    });
+    const service = new AgentCanvasService(prisma as any);
+    const nextPrompt = '参考首帧画面镜头02｜分镜图，时长7秒；0-1秒：企鹅夸张晃树。';
+
+    await service.applyOps('canvas-1', 'run-prompt', [
+      { action: 'update_node', id: 'video', data: { text: nextPrompt } },
+    ]);
+
+    const video = JSON.parse(state.nodes).find((node: any) => node.id === 'video');
+    expect(video.data.text).toBe(nextPrompt);
+    expect(video.data.draftText).toBe(nextPrompt);
+    expect(video.data).not.toHaveProperty('draftState');
+  });
+
   it('normalizes reversed connections to upstream right and downstream left', async () => {
     const { prisma, state } = makePrisma();
     const service = new AgentCanvasService(prisma as any);
@@ -294,6 +323,7 @@ describe('AgentCanvasService', () => {
       { action: 'create_node', node: { id: 'shot-group', type: 'group', data: { title: '镜头 01' } } },
       { action: 'create_node', node: { id: 'shot-image', type: 'imageNode', parentId: 'shot-group', data: { title: '镜头01｜分镜图' } } },
       { action: 'create_node', node: { id: 'shot-video', type: 'textNode', parentId: 'shot-group', data: { title: '镜头01｜视频提示词', text: '时长6秒，镜头缓慢推近。' } } },
+      { action: 'create_node', node: { id: 'manual-video', type: 'videoNode', parentId: 'shot-group', data: { title: '镜头02｜视频', text: '时长6秒，镜头缓慢推近。', config: { duration: 10, durationTouched: true } } } },
     ]);
 
     const nodes = JSON.parse(state.nodes);
@@ -302,13 +332,98 @@ describe('AgentCanvasService', () => {
       data: {
         title: '镜头01｜视频',
         draftText: '参考首帧画面镜头01｜分镜图，时长6秒，镜头缓慢推近。',
-        config: { videoMode: 'imageToVideo' },
+        config: { videoMode: 'imageToVideo', duration: 6 },
       },
     });
+    expect(nodes.find((node: any) => node.id === 'manual-video').data.config.duration).toBe(10);
     expect(JSON.parse(state.edges)).toContainEqual(expect.objectContaining({
       source: 'shot-image', target: 'shot-video',
       sourceHandle: 'source-anchor', targetHandle: 'target-anchor',
     }));
+  });
+
+  it('passes storyboard character and scene images to the video node', async () => {
+    const { prisma, state } = makePrisma();
+    const service = new AgentCanvasService(prisma as any);
+
+    await service.applyOps('canvas-1', 'run-video-assets', [
+      { action: 'create_node', node: { id: 'shot-group', type: 'group', data: { title: '镜头 02' } } },
+      { action: 'create_node', node: { id: 'character', type: 'imageNode', data: { title: '北极熊｜角色三视图', url: '/bear.png' } } },
+      { action: 'create_node', node: { id: 'scene', type: 'imageNode', data: { title: '椰林沙滩｜场景参考图', url: '/beach.png' } } },
+      { action: 'create_node', node: { id: 'shot-image', type: 'imageNode', parentId: 'shot-group', data: { title: '镜头02｜分镜图', url: '/shot.png' } } },
+      { action: 'create_node', node: { id: 'shot-video', type: 'videoNode', parentId: 'shot-group', data: { title: '镜头02｜视频', text: '时长7秒，北极熊在椰林沙滩接住青椰。' } } },
+      { action: 'connect', source: 'character', target: 'shot-image' },
+      { action: 'connect', source: 'scene', target: 'shot-image' },
+    ]);
+
+    expect(JSON.parse(state.edges)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: 'shot-image', target: 'shot-video' }),
+      expect.objectContaining({ source: 'character', target: 'shot-video' }),
+      expect.objectContaining({ source: 'scene', target: 'shot-video' }),
+    ]));
+  });
+
+  it('formats video timeline segments on separate lines', async () => {
+    const { prisma, state } = makePrisma({
+      id: 'canvas-1',
+      nodes: JSON.stringify([
+        { id: 'group', type: 'group', position: { x: 0, y: 0 }, data: { title: '镜头02' } },
+        { id: 'storyboard', type: 'imageNode', parentId: 'group', position: { x: 0, y: 0 }, data: { title: '镜头02｜分镜图' } },
+        { id: 'video', type: 'videoNode', parentId: 'group', position: { x: 0, y: 0 }, data: { title: '镜头02｜视频', text: '' } },
+      ]),
+      edges: '[]', past: '[]', future: '[]', viewport: null, revision: 3,
+    });
+    const service = new AgentCanvasService(prisma as any);
+
+    await service.applyOps('canvas-1', 'run-timeline-lines', [{
+      action: 'update_node', id: 'video',
+      data: { text: '时长7秒；[00:00-00:03] 企鹅晃树；[00:03-00:07] 青椰落下。' },
+    }]);
+
+    const video = JSON.parse(state.nodes).find((node: any) => node.id === 'video');
+    expect(video.data.text).toBe('参考首帧画面镜头02｜分镜图，时长7秒\n[00:00-00:03] 企鹅晃树\n[00:03-00:07] 青椰落下。');
+  });
+
+  it('enforces sequence and shot previz approvals during agent creation', async () => {
+    const { prisma, state } = makePrisma();
+    const service = new AgentCanvasService(prisma as any);
+    await service.applyOps('canvas-1', 'run-sequence', [{
+      action: 'create_node',
+      node: {
+        id: 'sequence', type: 'imageNode',
+        data: { title: '全篇｜多格草稿', production: { kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'pending' } },
+      },
+    }]);
+
+    await expect(service.applyOps('canvas-1', 'run-shot-pending', [{
+      action: 'create_node',
+      node: { id: 'shot-draft', type: 'imageNode', parentId: 'group', data: { production: { previzScope: 'shot' } } },
+    }])).rejects.toThrow('确认全篇草稿');
+
+    await service.applyOps('canvas-1', 'run-sequence-approved', [
+      { action: 'update_node', id: 'sequence', data: { production: { kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'approved' } } },
+      { action: 'create_node', node: { id: 'group', type: 'group', data: { title: '镜头01' } } },
+      {
+        action: 'create_node',
+        node: {
+          id: 'shot-draft', type: 'imageNode', parentId: 'group',
+          data: { title: '镜头01｜分镜草稿', production: { kind: 'storyboardPreviz', previzScope: 'shot', reviewStatus: 'pending' } },
+        },
+      },
+    ]);
+    await expect(service.applyOps('canvas-1', 'run-final-pending', [{
+      action: 'create_node',
+      node: { id: 'final', type: 'imageNode', parentId: 'group', data: { title: '镜头01｜分镜图', production: { kind: 'storyboard' } } },
+    }])).rejects.toThrow('确认分镜草稿');
+
+    await service.applyOps('canvas-1', 'run-shot-approved', [
+      { action: 'update_node', id: 'shot-draft', data: { production: { kind: 'storyboardPreviz', previzScope: 'shot', reviewStatus: 'approved' } } },
+      {
+        action: 'create_node',
+        node: { id: 'final', type: 'imageNode', parentId: 'group', data: { title: '镜头01｜分镜图', production: { kind: 'storyboard' } } },
+      },
+    ]);
+    expect(JSON.parse(state.nodes).some((node: any) => node.id === 'final')).toBe(true);
   });
 
   it('deletes nodes with related edges and arranges only requested nodes', async () => {

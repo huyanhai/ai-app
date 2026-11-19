@@ -10,6 +10,7 @@ export enum ModelCategory {
 
 // 文本模型参数
 export type TTextModelParams = {
+  api: "chat" | "responses"; // 文本接口协议
   temperature: number; // 温度
   maxTokens: number; // 最大输出 token
   contextWindow: number; // 上下文长度（K）

@@ -47,10 +47,15 @@ export type AgentEditorHandle = {
 };
 
 type MenuState =
-  | { type: "node"; query: string; trigger: "@"; position: { left: number; top: number } }
+  | {
+      type: "node";
+      query: string;
+      trigger: "@";
+      position: { left: number; top: number };
+    }
   | { type: "skill"; query: string; trigger: "/" };
 const CHIP_CLASS =
-  "mx-0.5 inline-flex h-6 max-w-44 items-center rounded-md bg-white/8 px-1.5 align-middle text-xs text-white/65 ring-1 ring-white/10";
+  "mx-0.5 inline-flex h-6 max-w-44 items-center rounded-md bg-white/8 px-1.5 align-middle text-xs leading-none text-white/65 border border-white/10";
 
 function nodeReferenceKind(kind: RefNode["kind"]): SubjectReference["kind"] {
   if (kind === "script") return "text";
@@ -142,12 +147,13 @@ export function AgentEditor({
   const selectionKey = selection.join("\u0000");
   const catalog = useSkillCatalog(menu?.type === "skill");
   const references = useMemo<SubjectReference[]>(
-    () => nodes.map((node) => ({
-      id: node.id,
-      name: node.label || "未命名节点",
-      kind: nodeReferenceKind(node.kind),
-      url: node.url,
-    })),
+    () =>
+      nodes.map((node) => ({
+        id: node.id,
+        name: node.label || "未命名节点",
+        kind: nodeReferenceKind(node.kind),
+        url: node.url,
+      })),
     [nodes],
   );
   const skillItems = useMemo(
@@ -242,7 +248,10 @@ export function AgentEditor({
   const pending = useMemo(
     () =>
       refNodes.filter(
-        (node) => selection.includes(node.id) && !committedIds.has(node.id) && !dismissed.includes(node.id),
+        (node) =>
+          selection.includes(node.id) &&
+          !committedIds.has(node.id) &&
+          !dismissed.includes(node.id),
       ),
     [committedIds, dismissed, refNodes, selection],
   );
@@ -253,12 +262,12 @@ export function AgentEditor({
     pendingRef.current = [];
     committing.current = true;
     selected.forEach((node) =>
-        insertChip({
-          type: "node",
-          id: node.id,
-          name: node.label || "未命名节点",
-        }),
-      );
+      insertChip({
+        type: "node",
+        id: node.id,
+        name: node.label || "未命名节点",
+      }),
+    );
     committing.current = false;
     return editor.current?.getSerializedText() ?? "";
   };
@@ -374,15 +383,22 @@ export function AgentEditor({
               dismissedMenu.current = null;
               if (next.trigger === "@") {
                 const caret = editor.current?.getCaretRect();
-                setMenu(caret ? {
-                  type: "node",
-                  query: next.query,
-                  trigger: "@",
-                  position: {
-                    left: Math.min(window.innerWidth - 272, Math.max(16, caret.left - 128)),
-                    top: caret.top,
-                  },
-                } : null);
+                setMenu(
+                  caret
+                    ? {
+                        type: "node",
+                        query: next.query,
+                        trigger: "@",
+                        position: {
+                          left: Math.min(
+                            window.innerWidth - 272,
+                            Math.max(16, caret.left - 128),
+                          ),
+                          top: caret.top,
+                        },
+                      }
+                    : null,
+                );
               } else {
                 setMenu({ type: "skill", query: next.query, trigger: "/" });
               }
@@ -392,7 +408,22 @@ export function AgentEditor({
             const rootRect = root.current?.getBoundingClientRect();
             const caret = editor.current?.getCaretRect();
             if (rootRect && caret) {
-              ghostPosition.current = { left: caret.left - rootRect.left, top: caret.top - rootRect.top };
+              const tokens = root.current?.querySelectorAll(
+                '[contenteditable="true"] [data-lexical-decorator="true"]',
+              );
+              const lastToken = tokens?.item(tokens.length - 1);
+              const tokenRect = lastToken?.getBoundingClientRect();
+              const sharesLine =
+                tokenRect &&
+                caret.top >= tokenRect.top &&
+                caret.top - tokenRect.top < 24;
+              const top = sharesLine
+                ? tokenRect.top + (tokenRect.height - 24) / 2
+                : caret.top;
+              ghostPosition.current = {
+                left: caret.left - rootRect.left,
+                top: top - rootRect.top,
+              };
             }
             dismissedMenu.current = null;
             setMenu(null);
@@ -403,20 +434,25 @@ export function AgentEditor({
           onTokenRemove={(token) => {
             if (token.kind === "attachment") attachments?.remove(token.id);
             if (token.kind === "node") {
-              setDismissed((current) => current.includes(token.id) ? current : [...current, token.id]);
+              setDismissed((current) =>
+                current.includes(token.id) ? current : [...current, token.id],
+              );
             }
           }}
         />
         {pending.length > 0 && (
           <div
-            className="pointer-events-none absolute z-10 flex max-w-full select-none flex-wrap items-center"
+            className="pointer-events-none absolute z-10 flex h-6 max-w-full select-none flex-wrap items-center leading-none"
             style={ghostPosition.current}
           >
             {pending.map((node) => (
               <span
                 key={node.id}
                 title="聚焦输入框后引用此节点"
-                className="mx-0.5 inline-flex h-6 max-w-36 items-center gap-1 rounded-md border border-dashed border-zinc-300 px-1.5 align-middle text-xs text-zinc-400"
+                className={cn(
+                  CHIP_CLASS,
+                  "max-w-36 gap-1 border border-dashed border-zinc-300 bg-transparent text-zinc-400 ring-0",
+                )}
               >
                 <FileText className="size-3 shrink-0 opacity-50" />
                 <span className="truncate">{node.label || "未命名节点"}</span>
@@ -432,7 +468,11 @@ export function AgentEditor({
           query={menu.query}
           onSelect={(reference) => {
             const node = nodes.find((item) => item.id === reference.id);
-            if (node) insertChip({ type: "node", id: node.id, name: node.label }, menu.trigger);
+            if (node)
+              insertChip(
+                { type: "node", id: node.id, name: node.label },
+                menu.trigger,
+              );
           }}
           onClose={() => setMenu(null)}
         />

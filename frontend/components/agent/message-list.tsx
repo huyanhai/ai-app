@@ -31,7 +31,11 @@ import { withRunFooters, type FlowEntry } from "@/lib/agent/run-footer";
 import type { RefNode } from "@/lib/agent/selection-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@/components/ui/hover-card";
 import { ActivityGroup } from "./activity-group";
 import type { NodeOption } from "./agent-editor";
 import { ApprovalRow } from "./approval-row";
@@ -56,7 +60,7 @@ function MessageChip({ chip, node }: { chip: Chip; node?: RefNode }) {
     <span
       title={`${chip.type}:${chip.id}`}
       className={cn(
-        "group mx-0.5 my-0.5 inline-flex h-5 max-w-40 items-center gap-1 rounded-md px-1.5 align-middle text-xs ring-1 ring-zinc-200",
+        "group mx-0.5 my-0.5 inline-flex h-5 max-w-40 items-center gap-1 rounded-md px-0.5 align-middle text-xs ring-1 ring-zinc-200",
         chip.type === "model"
           ? "bg-blue-50 text-blue-700"
           : chip.type === "skill"
@@ -64,8 +68,13 @@ function MessageChip({ chip, node }: { chip: Chip; node?: RefNode }) {
             : "bg-zinc-100",
       )}
     >
-      {imageUrl && <img src={imageUrl} alt="" className="size-4 shrink-0 rounded object-cover" />}
-      {imageUrl && <span className="shrink-0 text-zinc-400">图片</span>}
+      {imageUrl && (
+        <img
+          src={imageUrl}
+          alt=""
+          className="size-4 shrink-0 rounded object-cover"
+        />
+      )}
       <span className="truncate">{chip.name}</span>
     </span>
   );
@@ -73,15 +82,32 @@ function MessageChip({ chip, node }: { chip: Chip; node?: RefNode }) {
   return (
     <HoverCard>
       <HoverCardTrigger render={content} delay={120} closeDelay={100} />
-      <HoverCardContent side="top" align="start" sideOffset={8} className="w-64 border-white/10 bg-[#202020] p-2 text-white shadow-2xl">
-        <img src={imageUrl} alt={chip.name} className="max-h-64 w-full rounded-lg object-contain" />
-        <div className="mt-1.5 truncate px-0.5 text-xs text-white/60">{chip.name}</div>
+      <HoverCardContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-64 border-white/10 bg-[#202020] p-2 text-white shadow-2xl"
+      >
+        <img
+          src={imageUrl}
+          alt={chip.name}
+          className="max-h-64 w-full rounded-lg object-contain"
+        />
+        <div className="mt-1.5 truncate px-0.5 text-xs text-white/60">
+          {chip.name}
+        </div>
       </HoverCardContent>
     </HoverCard>
   );
 }
 
-export function MessageText({ text, refNodes = [] }: { text: string; refNodes?: readonly RefNode[] }) {
+export function MessageText({
+  text,
+  refNodes = [],
+}: {
+  text: string;
+  refNodes?: readonly RefNode[];
+}) {
   return (
     <>
       {parseMessage(text).map((part, index) =>
@@ -91,7 +117,11 @@ export function MessageText({ text, refNodes = [] }: { text: string; refNodes?: 
           <MessageChip
             key={index}
             chip={part.chip}
-            node={part.chip.type === "node" ? refNodes.find((node) => node.id === part.chip.id) : undefined}
+            node={
+              part.chip.type === "node"
+                ? refNodes.find((node) => node.id === part.chip.id)
+                : undefined
+            }
           />
         ),
       )}
@@ -157,7 +187,9 @@ export function MessageList({
     previousFirstKey.current = firstKey;
   });
   useLayoutEffect(follow);
-  const lastUserKey = ctl.timeline.findLast((item) => item.type === "user")?.key;
+  const lastUserKey = ctl.timeline.findLast(
+    (item) => item.type === "user",
+  )?.key;
   const previousLastUserKey = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (lastUserKey === previousLastUserKey.current) return;
@@ -381,7 +413,8 @@ function Item({
 }) {
   switch (item.type) {
     case "user":
-      if (item.steerId) return <Steer item={item} ctl={ctl} refNodes={refNodes} />;
+      if (item.steerId)
+        return <Steer item={item} ctl={ctl} refNodes={refNodes} />;
       return (
         <div className="flex flex-col items-end gap-1 py-2">
           {item.steer && (

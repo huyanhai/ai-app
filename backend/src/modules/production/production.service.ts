@@ -9,6 +9,7 @@ import { ModelsService } from '../models/models.service';
 import { ImageStorageService } from '../canvas/image-storage.service';
 import { genImage } from '@/common/llm/tools/gen-image';
 import { genSceneReferenceImage } from '@/common/llm/tools/gen-scene-reference';
+import { storyboardImageLayoutPrompt } from '@/common/llm/prompts/storyboard-image';
 import { genVideo, queryVideoTask } from '@/common/llm/tools/gen-video';
 import { ChunkStatus } from '@/common/utils/ai-stream-utils';
 import { ProductionPlanner } from './production.planner';
@@ -1478,9 +1479,13 @@ export class ProductionService {
       })
       .filter(Boolean);
     const plan = JSON.parse(project.plan);
+    const storyboard = [PRODUCTION_PHASE.storyboard, PRODUCTION_PHASE.previz].includes(
+      node.data.production?.kind,
+    );
     const prompt = [
       node.data.draftText || node.data.production.prompt,
       ...context,
+      storyboard && storyboardImageLayoutPrompt(node.data.draftText || node.data.production.prompt),
       references.length
         ? `参考图映射（编号与后续图片一一对应，禁止互换身份或混合物体结构）：\n${references
             .map(
@@ -1492,9 +1497,7 @@ export class ProductionService {
       `整体视觉风格：${plan.visualStyle}`,
       !sceneReference &&
         '保持所有参考角色外貌、年龄、服装、关键道具和场景风格一致。角色三视图是身份、面容、体型和服装结构的统一依据。关键道具三视图中的材质、形状、组成部件、尺寸比例、标记和已有文字不得重新设计。',
-      [PRODUCTION_PHASE.storyboard, PRODUCTION_PHASE.previz].includes(
-        node.data.production?.kind,
-      ) &&
+      storyboard &&
       references.some(
         (item) => item.data.production?.kind === PRODUCTION_PHASE.scene,
       )

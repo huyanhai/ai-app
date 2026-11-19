@@ -12,10 +12,37 @@ export class ModelPlatformService {
     private readonly platform: AgentPlatformService,
   ) {}
 
-  async chatCompletions(rc: RunContext, body: Record<string, any>, req: Request, res: Response) {
+  async chatCompletions(
+    rc: RunContext,
+    body: Record<string, any>,
+    req: Request,
+    res: Response,
+  ) {
     if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) {
       throw new BadRequestException('OpenAI 请求需要 messages 数组');
     }
+    return this.proxy(rc, 'chat/completions', body, req, res);
+  }
+
+  async responses(
+    rc: RunContext,
+    body: Record<string, any>,
+    req: Request,
+    res: Response,
+  ) {
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Responses 请求需要 JSON 对象');
+    }
+    return this.proxy(rc, 'responses', body, req, res);
+  }
+
+  private async proxy(
+    rc: RunContext,
+    endpoint: 'chat/completions' | 'responses',
+    body: Record<string, any>,
+    req: Request,
+    res: Response,
+  ) {
     const runtime = await this.models.runtime(rc.model_key, 'text');
     const callId = this.platform.beginModelCall(rc);
     const abort = new AbortController();
@@ -25,30 +52,52 @@ export class ModelPlatformService {
     req.once('aborted', abortUpstream);
     res.once('close', abortUpstream);
     try {
-      const upstream = await fetch(`${runtime.baseURL.replace(/\/+$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${runtime.apiKey}`,
-          'content-type': 'application/json',
-          accept: body.stream ? 'text/event-stream' : 'application/json',
+      const upstream = await fetch(
+        `${runtime.baseURL.replace(/\/+$/, '')}/${endpoint}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${runtime.apiKey}`,
+            'content-type': 'application/json',
+            accept: body.stream ? 'text/event-stream' : 'application/json',
+          },
+          body: JSON.stringify({
+            ...body,
+            model: runtime.modelId,
+            ...(endpoint === 'chat/completions' && body.stream
+              ? {
+                  stream_options: {
+                    include_usage: true,
+                    ...body.stream_options,
+                  },
+                }
+              : {}),
+          }),
+          signal: abort.signal,
         },
-        body: JSON.stringify({
-          ...body,
-          model: runtime.modelId,
-          ...(body.stream ? { stream_options: { include_usage: true, ...body.stream_options } } : {}),
-        }),
-        signal: abort.signal,
-      });
+      );
       res.status(upstream.status);
       upstream.headers.forEach((value, name) => {
-        if (!['content-length', 'transfer-encoding', 'connection', 'content-encoding'].includes(name.toLowerCase())) {
+        if (
+          ![
+            'content-length',
+            'transfer-encoding',
+            'connection',
+            'content-encoding',
+          ].includes(name.toLowerCase())
+        ) {
           res.setHeader(name, value);
         }
       });
       res.setHeader('X-Agent-Call-Id', callId);
       if (!upstream.ok || !upstream.body) {
         const error = await upstream.text();
-        this.platform.settleModelCall(rc, callId, {}, `HTTP ${upstream.status}`);
+        this.platform.settleModelCall(
+          rc,
+          callId,
+          {},
+          `HTTP ${upstream.status}`,
+        );
         res.send(error);
         return;
       }
@@ -78,7 +127,12 @@ export class ModelPlatformService {
       });
       stream.pipe(res);
     } catch (error) {
-      this.platform.settleModelCall(rc, callId, {}, error instanceof Error ? error.message : String(error));
+      this.platform.settleModelCall(
+        rc,
+        callId,
+        {},
+        error instanceof Error ? error.message : String(error),
+      );
       throw error;
     } finally {
       req.off('aborted', abortUpstream);
@@ -92,7 +146,8 @@ export class ModelPlatformService {
       if (!line.startsWith('data:') || line.includes('[DONE]')) continue;
       try {
         const event = JSON.parse(line.slice(5).trim());
-        if (event.usage) usage = event.usage;
+        if (event.usage || event.response?.usage)
+          usage = event.usage ?? event.response.usage;
       } catch {
         // Usage is optional; partial SSE chunks never block the model stream.
       }

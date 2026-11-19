@@ -74,8 +74,10 @@ describe('buildProductionGraph', () => {
     const first = buildProductionPrevizGraph(plan, current);
     expect(first.nodes).toHaveLength(2);
     expect(first.nodes.every((node) => node.data.production.kind === 'storyboardPreviz')).toBe(true);
+    expect(first.nodes.every((node) => node.data.production.previzScope === 'shot' && node.data.production.reviewStatus === 'pending')).toBe(true);
     expect(first.nodes.every((node) => node.data.url === '' && node.data.config.resolution === '1K')).toBe(true);
     expect(first.nodes[0].data.draftText).toContain('黑白铅笔草图故事板');
+    expect(first.nodes[0].data.draftText).toContain('2×2四格');
     expect(first.edges.some((edge) => edge.source === 'image-character-1' && edge.target === 'previz-shot-1')).toBe(true);
 
     const second = buildProductionPrevizGraph(plan, [...current, ...first.nodes]);

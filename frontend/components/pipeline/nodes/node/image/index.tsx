@@ -1,7 +1,7 @@
 "use client";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { NodeProps, useReactFlow, useStore } from "@xyflow/react";
-import { Image, MapPin, Minus, Upload } from "lucide-react";
+import { Check, Image, MapPin, Minus, Upload } from "lucide-react";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
 import NodeShell from "../shell";
@@ -77,6 +77,20 @@ const ImageNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
     return [IMAGE_HEIGHT, IMAGE_HEIGHT];
   }, [data.config]);
   const markers = data.editMarkers ?? [];
+  const previzScope = data.production?.previzScope;
+  const previzApproved = data.production?.reviewStatus === "approved";
+
+  const confirmPreviz = () => {
+    if (!previzScope || previzApproved) return;
+    setNodes((nodes) => nodes.map((node) =>
+      node.id === id
+        ? { ...node, data: { ...node.data, production: { ...node.data.production, reviewStatus: "approved" } } }
+        : node,
+    ) as TAllNodes[]);
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent("agent:previz-confirmed", {
+      detail: { nodeId: id, scope: previzScope, title: data.title },
+    })), 0);
+  };
 
   const handleUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -230,6 +244,21 @@ const ImageNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
               onError={() => setImageFailed(true)}
               className={`w-full h-full ${data.preset ? "object-contain" : "object-cover"} pointer-events-none`}
             />
+            {previzScope && !editing && !outpainting && !cutouting && (
+              previzApproved ? (
+                <span className="absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-lg bg-emerald-400/85 px-3 py-1.5 text-xs font-medium text-emerald-950 shadow-lg">
+                  <Check size={13} />已确认
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="nodrag absolute bottom-3 right-3 z-20 rounded-lg bg-white/90 px-3 py-1.5 text-xs font-medium text-black shadow-lg transition-colors hover:bg-white"
+                  onClick={(event) => { event.stopPropagation(); confirmPreviz(); }}
+                >
+                  {previzScope === "sequence" ? "确认全篇草稿" : "确认分镜草稿"}
+                </button>
+              )
+            )}
             {editing && [...markers, ...(draft ? [draft] : [])].map((marker, index) => (
               marker.type === "rectangle" ? (
                 <div

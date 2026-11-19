@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { AgentPanel } from "@/components/agent/agent-panel";
 import type { NodeOption } from "@/components/agent/agent-editor";
@@ -59,6 +59,19 @@ export default function AgentHost({
     }),
     [beforeSend, controller, setNodes],
   );
+
+  useEffect(() => {
+    const continueAfterReview = (event: Event) => {
+      if (!open) return;
+      const detail = (event as CustomEvent<{ nodeId: string; scope: "sequence" | "shot"; title?: string }>).detail;
+      const message = detail.scope === "sequence"
+        ? `用户已确认全篇草稿「${detail.title || detail.nodeId}」。请继续创建各镜头的多格分镜草稿并提交生成；每镜草稿完成后仍需等待对应确认，不要创建正式分镜或视频。`
+        : `用户已确认分镜草稿「${detail.title || detail.nodeId}」（节点 ${detail.nodeId}）。请仅继续该镜头的正式单幅分镜图与视频制作，其他未确认镜头继续保持暂停。`;
+      void ctl.send(message, []);
+    };
+    window.addEventListener("agent:previz-confirmed", continueAfterReview);
+    return () => window.removeEventListener("agent:previz-confirmed", continueAfterReview);
+  }, [ctl, open]);
 
   const options = useMemo(() => {
     const referable = nodes.flatMap((node) => {

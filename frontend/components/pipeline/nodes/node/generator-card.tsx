@@ -76,8 +76,8 @@ type PromptReference = TNodeImage | TNodeSubject;
 
 const cleanReferenceLabel = (value: string) => value
   .replace(/^(?:场景参考图|道具图|角色图)\s*[｜|·:：-]\s*/, "")
-  .replace(/\s*(?:·\s*)?(?:角色|道具)?三视图.*$/, "")
-  .replace(/\s*(?:·\s*)?场景参考图.*$/, "")
+  .replace(/\s*(?:[·｜|]\s*)?(?:角色|道具)?三视图.*$/, "")
+  .replace(/\s*(?:[·｜|]\s*)?场景参考图.*$/, "")
   .trim();
 
 const promptReferenceLabel = (reference: PromptReference) => {
@@ -187,6 +187,7 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
   const [pillsCollapsed, setPillsCollapsed] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState<TToolboxId | null>(null);
   const [editorText, setEditorText] = useState(initialPrompt);
+  const editorValueRef = useRef(initialPrompt);
   const [referenceQuery, setReferenceQuery] = useState("");
   const [referenceMenuPosition, setReferenceMenuPosition] = useState<{
     left: number;
@@ -204,6 +205,13 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
     title: string;
     url: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (editorValueRef.current === initialPrompt) return;
+    editorValueRef.current = initialPrompt;
+    editorRef.current?.replaceText(initialPrompt);
+    setEditorText(initialPrompt);
+  }, [editorRef, initialPrompt]);
 
   useEffect(() => {
     if (editorRef.current?.getContent().tokens.length) return;
@@ -717,9 +725,19 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
                   ) as TAllNodes[]);
                 }}
                 onTextChange={(value, referenceQuery) => {
+                  editorValueRef.current = value;
                   setEditorText(value);
                   setNodes((nodes) => nodes.map((node) =>
-                    node.id === id ? { ...node, data: { ...node.data, draftText: value } } : node,
+                    node.id === id ? {
+                      ...node,
+                      data: {
+                        ...node.data,
+                        draftText: value,
+                        ...(node.data.production?.previzScope && value !== ("text" in node.data ? node.data.text ?? "" : "")
+                          ? { production: { ...node.data.production, reviewStatus: "pending" as const } }
+                          : {}),
+                      },
+                    } : node,
                   ) as TAllNodes[]);
                   if (referenceQuery != null) {
                     setReferenceQuery(referenceQuery);

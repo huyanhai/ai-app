@@ -39,6 +39,16 @@ export const TextParams = ({
   onChange,
 }: TParamsProps<TTextModelParams>) => (
   <>
+    <Field label="接口协议" hint="根据服务商对该模型开放的接口选择">
+      <ChipGroup
+        options={[
+          { value: "chat", label: "Chat Completions" },
+          { value: "responses", label: "Responses" },
+        ]}
+        value={params.api ?? "chat"}
+        onChange={(api) => onChange({ api })}
+      />
+    </Field>
     <Field label="温度" hint="越高输出越发散，越低越稳定">
       <Slider
         label="温度"

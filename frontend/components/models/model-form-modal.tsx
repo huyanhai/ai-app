@@ -46,6 +46,9 @@ const toDraft = ({
 }: TModelConfig) => {
   const draft = structuredClone({ ...rest, apiKey: "" }) as TModelDraft;
   draft.provider = normalizeProvider(draft.provider, draft.category);
+  if (draft.category === ModelCategory.Text) {
+    draft.params.api ??= "chat";
+  }
   if (draft.category === ModelCategory.Video && draft.modelId === "MiniMax-H3") {
     draft.params.resolutions = ["768P", "2K"];
     draft.params.durations = Array.from({ length: 12 }, (_, index) => index + 4);

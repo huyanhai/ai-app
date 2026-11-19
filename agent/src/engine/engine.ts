@@ -892,6 +892,7 @@ export class AgentEngine {
     this.#models.ensure({
       key: rc.model_key!,
       name: setup.model.name,
+      api: setup.model.api,
       context_window: setup.model.context_window,
       max_tokens: setup.model.max_tokens,
       vision: setup.model.vision,
@@ -2003,7 +2004,13 @@ export class AgentEngine {
     o: WakeOptions,
   ): Promise<void> {
     if (this.#o.autoTaskFollowUp !== true) {
-      await this.#markBatches(sess, ready.map(([id]) => id), "delivered", undefined, o);
+      await this.#markBatches(
+        sess,
+        ready.map(([id]) => id),
+        "delivered",
+        undefined,
+        o,
+      );
       return;
     }
     if (!sess.modelKey) return; // 会话没有选过模型，没法开新一轮
@@ -2375,7 +2382,8 @@ export class AgentEngine {
         const entries = event.task_states.flatMap((state) => {
           if (!state || typeof state !== "object") return [];
           const { task_id, status } = state as { task_id?: unknown; status?: unknown };
-          return typeof task_id === "string" && typeof status === "string" &&
+          return typeof task_id === "string" &&
+            typeof status === "string" &&
             (TERMINAL_TASK_STATUSES as readonly string[]).includes(status)
             ? [{ taskId: task_id, status }]
             : [];

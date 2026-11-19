@@ -284,6 +284,7 @@ describe('ProductionService confirmation', () => {
     expect(input.message[0].text).toContain(
       '不继承其无人空景状态、机位、构图或生成提示词',
     );
+    expect(input.message[0].text).toContain('必须输出单幅、单镜头插画');
     expect(input.message).toHaveLength(9);
   });
 

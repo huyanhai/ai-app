@@ -53,10 +53,10 @@ export function AskForm({
       }}
       className="flex flex-col gap-3 rounded-xl border border-white/15 bg-white/[0.03] p-3"
     >
-      <div className="flex items-center gap-2 text-[13px] font-medium">
+      <div className="flex gap-2 text-[13px] font-medium flex-none items-start">
         <MessageCircleQuestion className="size-4 text-zinc-300" />
         {payload.question}
-        <span className="ml-auto text-[11px] font-normal text-zinc-500">
+        <span className="ml-auto text-[11px] font-normal text-zinc-500 whitespace-nowrap">
           {answeredCount(questions, drafts)} / {questions.length}
         </span>
       </div>

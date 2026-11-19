@@ -22,6 +22,8 @@ import { canvasHistoryApi } from "@/lib/canvas-history";
 import { readStageReference } from "@/components/stage/reference";
 import { useCanvasId } from "@/components/pipeline/canvas-workspace-context";
 import { TextScene } from "backend/src/common/utils/text-scene";
+import { storyboardImageLayoutPrompt } from "backend/src/common/llm/prompts/storyboard-image";
+import { previzReviewError } from "backend/src/common/utils/previz-rules";
 
 // 文本节点走会话接口（见 chat），不在此表中
 const SUBMIT_URL: Partial<Record<NodeType, string>> = {
@@ -217,12 +219,19 @@ export const useGenerate = (
   const submit = useCallback(async () => {
     if (!nodeType) return;
     if (nodeType === NodeType.TextNode) return chat();
+    const reviewError = previzReviewError(nodes, getNode(nodeId));
+    if (reviewError) {
+      updateNodeData(nodeId, { status: ChunkStatus.FAILED, error: reviewError });
+      return;
+    }
     optimizeAbortRef.current?.abort();
     const url = SUBMIT_URL[nodeType];
     if (!url) return;
     const sceneReference = nodeType === NodeType.ImageNode &&
       nodeData?.production?.kind === "sceneReference";
-    const storyboardSceneReference = ["storyboard", "storyboardPreviz"].includes(nodeData?.production?.kind ?? "") &&
+    const storyboard = nodeType === NodeType.ImageNode &&
+      ["storyboard", "storyboardPreviz"].includes(nodeData?.production?.kind ?? "");
+    const storyboardSceneReference = storyboard &&
       imageNodes.some((node) => node.data.production?.kind === "sceneReference");
 
     let stageReferences: ReturnType<typeof readStageReference>[] = [];
@@ -316,9 +325,19 @@ export const useGenerate = (
         ? [message.image_url]
         : [],
     ));
+    const orderedImageNodes = nodeType === NodeType.VideoNode
+      ? [...imageNodes].sort((left, right) => {
+          const rank = (node: TNodeImage) => {
+            if (node.data.production?.kind === "storyboard" || node.data.title?.includes("分镜图")) return 0;
+            if (node.data.production?.previzScope) return 1;
+            return 2;
+          };
+          return rank(left) - rank(right);
+        })
+      : imageNodes;
     const referenceMessages = sceneReference || nodeType === NodeType.VideoNode && previousContinuityEdge
       ? []
-      : imageNodes
+      : orderedImageNodes
         .filter((image) => image.data.url && !inlineImageUrls.has(image.data.url))
         .map((image) => ({ type: "image_url" as const, image_url: image.data.url }));
     let videoReferenceMessages: { type: "video_url"; video_url: string }[] = [];
@@ -421,12 +440,19 @@ export const useGenerate = (
     const videoReferencePrompt = videoReferenceMessages.length
       ? "视频参考用于保持角色动作、移动路径、相机运镜和时序；图片参考仅用于人物外观、服装、材质和环境。不要改变预演视频的动作与镜头设计。"
       : "";
+    const storyboardLayoutPrompt = storyboard ? storyboardImageLayoutPrompt(
+      promptMessages.map((message) => {
+        if (typeof message === "string") return message;
+        return message && typeof message === "object" && "text" in message ? String(message.text) : "";
+      }).join("\n"),
+    ) : "";
     const requestMessages = [
       ...videoReferenceMessages,
       ...(messages ?? []),
       ...(videoReferencePrompt ? [{ type: "text" as const, text: videoReferencePrompt }] : []),
       ...(previousContinuityEdge && nodeData?.production?.continuity?.prompt ? [{ type: "text" as const, text: nodeData.production.continuity.prompt }] : []),
       ...(hasOutgoingContinuity && nodeData?.production?.outgoingContinuity?.prompt ? [{ type: "text" as const, text: nodeData.production.outgoingContinuity.prompt }] : []),
+      ...(storyboardLayoutPrompt ? [{ type: "text" as const, text: storyboardLayoutPrompt }] : []),
       ...(storyboardSceneReference ? [{ type: "text" as const, text: "场景参考图只提供地点、空间布局、材质、光线与色彩，不继承其无人空景状态、机位、构图或生成提示词；当前分镜的角色、动作、机位和构图以当前提示词为准。" }] : []),
       ...(toolboxPrompt ? [{ type: "text" as const, text: toolboxPrompt }] : []),
     ];
@@ -439,11 +465,11 @@ export const useGenerate = (
     updateNodeData(nodeId, {
       status: ChunkStatus.PROCESSING,
       error: undefined,
-      ...(hasOutgoingContinuity && nodeData?.production ? {
+      ...(nodeData?.production && (hasOutgoingContinuity || nodeData.production.previzScope) ? {
         production: {
           ...nodeData.production,
-          lastFrameUrl: undefined,
-          continuityError: undefined,
+          ...(hasOutgoingContinuity ? { lastFrameUrl: undefined, continuityError: undefined } : {}),
+          ...(nodeData.production.previzScope ? { reviewStatus: "pending" as const } : {}),
         },
       } : {}),
       ...(videoNodes.length ? { config: { ...nodeData?.config, duration: requestDuration, ratio: requestRatio } } : {}),
@@ -534,7 +560,7 @@ export const useGenerate = (
     }).finally(() => {
       if (abortRef.current === abortController) abortRef.current = null;
     });
-  }, [canvasId, nodeType, nodeData, textNodes, imageNodes, videoNodes, stageNodes, nodeId, updateNodeData, chat, isImageEditing, isOutpainting, isUpscaling, previousContinuityEdge, previousContinuityNode, hasOutgoingContinuity]);
+  }, [canvasId, nodeType, nodeData, textNodes, imageNodes, videoNodes, stageNodes, nodes, getNode, nodeId, updateNodeData, chat, isImageEditing, isOutpainting, isUpscaling, previousContinuityEdge, previousContinuityNode, hasOutgoingContinuity]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();

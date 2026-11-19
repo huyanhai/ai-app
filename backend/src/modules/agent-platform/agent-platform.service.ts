@@ -13,6 +13,8 @@ import { AgentAssetService } from './agent-asset.service';
 import { AgentSkillService } from './agent-skill.service';
 import { RunContext, ToolDeclaration } from './platform.types';
 import { harnessInfo, systemPrompt, toolDeclarations } from './tool-definitions';
+import { storyboardImageLayoutPrompt } from '@/common/llm/prompts/storyboard-image';
+import { previzReviewError } from '@/common/utils/previz-rules';
 
 type JsonObject = Record<string, any>;
 type ModelCall = {
@@ -191,6 +193,7 @@ export class AgentPlatformService {
     return {
       model: {
         name: runtime.name,
+        api: params.api === 'responses' ? 'responses' : 'chat',
         context_window: contextTokens(params),
         max_tokens: Number(params.maxTokens ?? params.max_tokens ?? 8192),
         vision: params.supportVision === true,
@@ -493,6 +496,7 @@ export class AgentPlatformService {
         ...(raw.label !== undefined ? { title: raw.label } : {}),
         ...(raw.prompt !== undefined ? { text: raw.prompt } : {}),
         ...(raw.character ? { name: raw.character.name, description: raw.character.description } : {}),
+        ...(raw.previzScope ? { production: { kind: 'storyboardPreviz', previzScope: raw.previzScope, reviewStatus: 'pending' } } : {}),
       };
       const config = {
         ...(raw.params && typeof raw.params === 'object' ? raw.params : {}),
@@ -676,6 +680,8 @@ export class AgentPlatformService {
           const state = await this.canvas.getState(rc.canvas_id);
           const node = state.nodes.find((itemNode) => itemNode.id === item.node_id) as JsonObject;
           if (!node || node.data?.url) throw new BadRequestException('节点已不存在或已有产物');
+          const reviewError = previzReviewError(state.nodes as any, node as any);
+          if (reviewError) throw new BadRequestException(reviewError);
           const kind = nodeKind(node.type);
           if (!kind) throw new BadRequestException('节点类型不支持生成');
           const runtime = await this.modelsService.runtime(item.model_key, kind);
@@ -713,7 +719,15 @@ export class AgentPlatformService {
             const url = reference.data.url as string;
             if (!referencesByUrl.has(url)) referencesByUrl.set(url, reference);
           }
-          const references = [...referencesByUrl.values()];
+          const references = [...referencesByUrl.values()].sort((left, right) => {
+            if (kind !== 'video') return 0;
+            const rank = (node: JsonObject) => {
+              if (node.data?.production?.kind === 'storyboard' || String(node.data?.title || '').includes('分镜图')) return 0;
+              if (node.data?.production?.previzScope) return 1;
+              return 2;
+            };
+            return rank(left) - rank(right);
+          });
           const referenceUrls = [
             ...referencesByUrl.keys(),
             ...(typeof configuredReferenceUrl === 'string' && configuredReferenceUrl ? [configuredReferenceUrl] : []),
@@ -721,8 +735,9 @@ export class AgentPlatformService {
           const referenceUrl = referenceUrls[0];
           const prompt = [
             String(basePrompt),
+            ...(isStoryboard ? [storyboardImageLayoutPrompt(String(basePrompt))] : []),
             ...(isStoryboard && references.length ? [
-              '分镜参考要求：将参考图中的角色放入本镜场景，严格保持各角色的脸型、体型、配色、服装和辨识特征。角色三视图仅用于提取身份外观，禁止复制三视图排版，禁止生成角色设定表、白底或多格拼图；场景图只参考环境与美术风格，不得替换或融合角色身份。',
+              '分镜参考要求：将参考图中的角色放入本镜场景，严格保持各角色的脸型、体型、配色、服装和辨识特征。角色三视图仅用于提取身份外观，禁止复制三视图排版、角色设定表或白底设定图；场景图只参考环境与美术风格，不得替换或融合角色身份。',
             ] : []),
             ...(references.length ? [`参考图映射（编号与后续图片一一对应，禁止互换身份或混合物体结构）：\n${references
               .map((reference, index) => `图片${index + 1}＝${reference.data?.title ?? reference.id}`)

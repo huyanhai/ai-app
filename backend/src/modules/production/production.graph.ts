@@ -42,7 +42,7 @@ export function buildProductionPrevizGraph(plan: ProductionPlan, currentNodes: P
     const position = videoNode?.position ?? finalNode?.position ?? { x: 3600, y: shotIndex * 430 };
     shotIndex += 1;
     if (currentById.has(id)) return;
-    const prompt = `${shot.visualPrompt || `${shot.description}。动作与运镜：${shot.movement}`}\n\n生成黑白铅笔草图故事板，清晰呈现角色位置、动作相位、视线、道具状态和构图，保留表演与叙事信息，不添加编号、时间码、文字或水印。`;
+    const prompt = `${shot.visualPrompt || `${shot.description}。动作与运镜：${shot.movement}`}\n\n生成2×2四格黑白铅笔草图故事板（手绘风格），按动作先后展示本镜四个关键动作阶段，清晰呈现角色位置、动作相位、视线、道具状态和构图，保持各格角色、服装、场景一致，保留表演与叙事信息，不添加编号、时间码、文字或水印。`;
     nodes.push({
       id,
       type: 'imageNode',
@@ -54,6 +54,8 @@ export function buildProductionPrevizGraph(plan: ProductionPlan, currentNodes: P
         config: { ratio: plan.ratio, resolution: '1K', count: 1 },
         production: {
           kind: PRODUCTION_PHASE.previz,
+          previzScope: 'shot',
+          reviewStatus: 'pending',
           sceneId: scene.id,
           shotId: shot.id,
           characterIds: shot.characterIds,

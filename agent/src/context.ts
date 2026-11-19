@@ -49,7 +49,11 @@ const URL_AS_DATA = /^data:[^;,]+;base64,(https?:\/\/.+)$/;
 /** 发给 OpenAI 兼容接口的请求体里，这里用到的部分 */
 interface ChatPayload {
   messages?: { content?: unknown }[];
+  input?: { content?: unknown }[];
 }
+
+const payloadMessages = (payload: ChatPayload | undefined) =>
+  payload?.messages ?? payload?.input ?? [];
 
 /** 更早的图片被省略后，模型看到的说明：告诉它怎么重新看（附件图片的素材 id 在那条消息的「附件图片」一行里） */
 export const IMAGE_OMITTED =
@@ -61,27 +65,37 @@ export const IMAGE_OMITTED =
  * 图片很占上下文和带宽，每一轮都原样重发是浪费。就地修改并返回请求体。
  */
 export function pruneOldImages<P>(payload: P, keep: number): P {
-  const messages = (payload as ChatPayload | undefined)?.messages ?? [];
+  const messages = payloadMessages(payload as ChatPayload | undefined);
   const hasImage = (m: { content?: unknown }) =>
     Array.isArray(m.content) &&
-    (m.content as { type?: string }[]).some((p) => p?.type === "image_url");
+    (m.content as { type?: string }[]).some(
+      (p) => p?.type === "image_url" || p?.type === "input_image",
+    );
   const withImages = messages.filter(hasImage);
   for (const m of withImages.slice(0, Math.max(0, withImages.length - keep))) {
     m.content = (m.content as { type?: string }[]).map((p) =>
-      p?.type === "image_url" ? { type: "text", text: IMAGE_OMITTED } : p,
+      p?.type === "image_url"
+        ? { type: "text", text: IMAGE_OMITTED }
+        : p?.type === "input_image"
+          ? { type: "input_text", text: IMAGE_OMITTED }
+          : p,
     );
   }
   return payload;
 }
 
 export function restoreImageUrls<P>(payload: P): P {
-  for (const m of (payload as ChatPayload | undefined)?.messages ?? []) {
+  for (const m of payloadMessages(payload as ChatPayload | undefined)) {
     if (!Array.isArray(m.content)) continue;
-    for (const part of m.content as { type?: string; image_url?: { url?: unknown } }[]) {
-      const url = part?.image_url?.url;
-      const hit =
-        part?.type === "image_url" && typeof url === "string" ? URL_AS_DATA.exec(url) : null;
-      if (hit && part.image_url) part.image_url.url = hit[1];
+    for (const part of m.content as { image_url?: string | { url?: unknown } }[]) {
+      if (typeof part?.image_url === "string") {
+        const hit = URL_AS_DATA.exec(part.image_url);
+        if (hit) part.image_url = hit[1];
+      } else {
+        const url = part?.image_url?.url;
+        const hit = typeof url === "string" ? URL_AS_DATA.exec(url) : null;
+        if (hit && part.image_url) part.image_url.url = hit[1];
+      }
     }
   }
   return payload;

@@ -31,7 +31,7 @@ const rc = (run: string, over: Partial<RunContext> = {}): RunContext => ({
   ...over,
 });
 
-async function setup() {
+async function setup(spec: ModelSpec = SPEC) {
   const proxy = await fakeModelProxy("收到");
   const contexts = createRunContexts();
   const calls: Array<{ sessionId: string | undefined; callId: string; purpose?: string }> = [];
@@ -41,7 +41,7 @@ async function setup() {
     contexts,
     onCall: (c) => calls.push(c),
   });
-  reg.ensure(SPEC);
+  reg.ensure(spec);
   const registry = createRegistry();
   registry.install(runContextExtension(contexts));
   const harness = await Harness.open(
@@ -53,7 +53,7 @@ async function setup() {
     harness.createConversation(
       {
         ownership: { kind: "ownerless" },
-        agent: { model: { provider: PROVIDER_ID, modelId: "claude" } },
+        agent: { model: { provider: PROVIDER_ID, modelId: spec.key } },
       },
       context,
     );
@@ -90,6 +90,23 @@ test("请求发到平台的模型代理，带服务令牌和这个会话当前�
       decodeRunContext(String(r.headers["x-agent-context"])),
       rc("1152921504606846977", { spent_extra: 8 }),
     );
+  } finally {
+    await s.close();
+  }
+});
+
+test("Responses 模型请求发到 responses 代理，并保留运行上下文", async () => {
+  const s = await setup({ ...SPEC, api: "responses" });
+  try {
+    const c = await s.conv();
+    s.contexts.set(String(c.id), rc("3004"));
+    const done = await s.ask(c, "你好");
+    assert.equal(done.status, "done");
+    const r = s.proxy.requests[0];
+    assert.equal(r.path, "/internal/platform/v1/model/responses");
+    assert.ok(Array.isArray(r.body.input));
+    assert.equal("messages" in r.body, false);
+    assert.equal(decodeRunContext(String(r.headers["x-agent-context"])).run_id, "3004");
   } finally {
     await s.close();
   }

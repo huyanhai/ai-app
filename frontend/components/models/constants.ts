@@ -177,6 +177,7 @@ export const AUDIO_SAMPLE_RATES = [16000, 24000, 32000, 44100, 48000];
 // 各类别新建模型时的默认参数
 export const DEFAULT_MODEL_PARAMS: TModelParamsMap = {
   [ModelCategory.Text]: {
+    api: "chat",
     temperature: 0.7,
     maxTokens: 4096,
     contextWindow: 128,

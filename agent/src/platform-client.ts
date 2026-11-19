@@ -138,7 +138,13 @@ export interface ToolDecl {
 }
 
 export interface RunSetup {
-  model: { name: string; context_window: number; max_tokens: number; vision: boolean };
+  model: {
+    name: string;
+    api?: "chat" | "responses";
+    context_window: number;
+    max_tokens: number;
+    vision: boolean;
+  };
   system_prompt: string;
   tools: ToolDecl[];
   disabled_tools?: string[];
@@ -488,7 +494,9 @@ export function createPlatform({ baseUrl, serviceToken, fetchImpl = fetch }: Pla
       }
       for (const taskId of taskIds) {
         if (!taskId.trim() || taskId.length > 128)
-          throw new Error(`task_ids 必须是长度不超过 128 的非空字符串，当前是 ${JSON.stringify(taskId)}`);
+          throw new Error(
+            `task_ids 必须是长度不超过 128 的非空字符串，当前是 ${JSON.stringify(taskId)}`,
+          );
       }
       return (
         await call<{ items: TaskState[] }>(

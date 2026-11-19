@@ -16,9 +16,11 @@ import {
   type Model,
   type Provider,
   type ProviderResponse,
+  type ProviderStreams,
   type StreamOptions,
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import {
   GenerationTask,
   ProviderDoc,
@@ -45,6 +47,7 @@ const purposeOf = (header: string | null | undefined): ModelPurpose =>
 export interface ModelSpec {
   key: string;
   name: string;
+  api?: "chat" | "responses";
   context_window: number;
   max_tokens: number;
   vision: boolean;
@@ -127,7 +130,6 @@ export function createModelRegistry(opts: ModelRegistryOptions) {
   const models = createModels();
   const specs = new Map<string, ModelSpec>();
   const baseUrl = platformBaseUrl(opts.baseUrl) + "/model";
-  const inner = openAICompletionsApi();
 
   /** 按会话加运行上下文，并从响应头取模型调用 id */
   const wrap = (o: StreamOptions = {}): StreamOptions => {
@@ -169,15 +171,14 @@ export function createModelRegistry(opts: ModelRegistryOptions) {
       },
     };
   };
-  const api = {
+  const withRunContext = (inner: ProviderStreams): ProviderStreams => ({
     ...inner,
-    stream: (m: Model<Api>, c: Parameters<typeof inner.stream>[1], o?: StreamOptions) =>
-      inner.stream(m, c, wrap(o)),
-    streamSimple: (
-      m: Model<Api>,
-      c: Parameters<typeof inner.streamSimple>[1],
-      o?: Parameters<typeof inner.streamSimple>[2],
-    ) => inner.streamSimple(m, c, wrap(o) as typeof o),
+    stream: (m, c, o) => inner.stream(m, c, wrap(o)),
+    streamSimple: (m, c, o) => inner.streamSimple(m, c, wrap(o)),
+  });
+  const api = {
+    "openai-completions": withRunContext(openAICompletionsApi()),
+    "openai-responses": withRunContext(openAIResponsesApi()),
   };
 
   const build = (): Provider =>
@@ -197,7 +198,8 @@ export function createModelRegistry(opts: ModelRegistryOptions) {
       models: [...specs.values()].map((s) => ({
         id: s.key,
         name: s.name,
-        api: "openai-completions" as const,
+        api:
+          s.api === "responses" ? ("openai-responses" as const) : ("openai-completions" as const),
         provider: PROVIDER_ID,
         baseUrl,
         reasoning: false,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { IMAGE_OMITTED, pruneOldImages } from "../src/context.ts";
+import { IMAGE_OMITTED, pruneOldImages, restoreImageUrls } from "../src/context.ts";
 
 const img = (url: string) => ({ type: "image_url", image_url: { url } });
 const user = (...parts: unknown[]) => ({ role: "user", content: parts });
@@ -63,4 +63,30 @@ test("图片不超过上限、没有图片、内容是字符串：原样不动",
 test("省略的说明提醒模型怎么重新看图", () => {
   assert.match(IMAGE_OMITTED, /canvas_inspect_image/);
   assert.match(IMAGE_OMITTED, /assetIds/);
+});
+
+test("Responses 使用 input 和 input_image 时也能裁剪旧图并还原对象存储地址", () => {
+  const image = (url: string) => ({ type: "input_image", image_url: url });
+  const payload = {
+    input: [
+      user(
+        { type: "input_text", text: "旧图" },
+        image("data:image/png;base64,https://cdn/old.png"),
+      ),
+      user(
+        { type: "input_text", text: "新图" },
+        image("data:image/png;base64,https://cdn/new.png"),
+      ),
+    ],
+  };
+  pruneOldImages(payload, 1);
+  restoreImageUrls(payload);
+  assert.deepEqual(payload.input[0].content, [
+    { type: "input_text", text: "旧图" },
+    { type: "input_text", text: IMAGE_OMITTED },
+  ]);
+  assert.deepEqual(payload.input[1].content, [
+    { type: "input_text", text: "新图" },
+    image("https://cdn/new.png"),
+  ]);
 });

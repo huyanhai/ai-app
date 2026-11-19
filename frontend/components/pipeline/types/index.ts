@@ -76,6 +76,9 @@ export type TNodeBase = {
   };
   production?: {
     kind?: string;
+    previzScope?: "sequence" | "shot";
+    reviewStatus?: "pending" | "approved";
+    previzRequired?: boolean;
     prompt?: string;
     stale?: boolean;
     sourceHash?: string;

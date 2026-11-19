@@ -177,7 +177,11 @@ const Editor = (
             const root = $getRoot();
             root.clear();
             const paragraph = $createParagraphNode();
-            paragraph.append($createTextNode(typeof parsed === "string" ? parsed : initialState));
+            const text = typeof parsed === "string" ? parsed : initialState;
+            text.split("\n").forEach((line, index) => {
+              if (index > 0) paragraph.append($createLineBreakNode());
+              if (line) paragraph.append($createTextNode(line));
+            });
             root.append(paragraph);
           });
         } else {
@@ -249,7 +253,10 @@ const Editor = (
         const root = $getRoot();
         root.clear();
         const paragraph = $createParagraphNode();
-        paragraph.append($createTextNode(text));
+        text.split("\n").forEach((line, index) => {
+          if (index > 0) paragraph.append($createLineBreakNode());
+          if (line) paragraph.append($createTextNode(line));
+        });
         root.append(paragraph);
       });
     },
@@ -395,7 +402,7 @@ const Editor = (
     },
     getContent: () => {
       let content = { text: "", tokens: [] as EditorToken[] };
-      editorRef.current?.read(() => {
+      editorRef.current?.getEditorState().read(() => {
         content = {
           text: $getRoot().getTextContent().trim(),
           tokens: $dfs()

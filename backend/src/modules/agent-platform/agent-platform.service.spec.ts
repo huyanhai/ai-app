@@ -66,11 +66,26 @@ describe('AgentPlatformService', () => {
   it('prepares the real model, tools and canvas first message', async () => {
     const { service } = setup();
     const result = await service.prepare(rc, { message: '创建镜头', max_steps: 12 });
-    expect(result.model).toEqual({ name: '文本模型', context_window: 64000, max_tokens: 4096, vision: true });
+    expect(result.model).toEqual({ name: '文本模型', api: 'chat', context_window: 64000, max_tokens: 4096, vision: true });
     expect(result.system_prompt).toContain('提示词必须使用中文');
+    expect(result.system_prompt).toContain('每段通常持续2-4秒');
+    expect(result.system_prompt).toContain('不得按每秒一段机械拆分');
+    expect(result.system_prompt).toContain('用“@+资产真实名称”逐一引用本镜角色和场景');
+    expect(result.system_prompt).toContain('每个时间段必须单独一行');
+    expect(result.system_prompt).toContain('全篇多格草稿→分镜多格草稿');
     expect(result.first_message).toContain('canvas-uuid');
     expect(result.first_message).toContain('最多 12 步');
     expect(result.tools.map((tool) => tool.name)).toContain('canvas_apply_ops');
+  });
+
+  it('passes the Responses protocol to the agent runtime', async () => {
+    const { service, models } = setup();
+    models.runtime.mockResolvedValueOnce({
+      ...await models.runtime('text-model', 'text'),
+      params: JSON.stringify({ api: 'responses', supportVision: true }),
+    });
+    const result = await service.prepare(rc, {});
+    expect(result.model.api).toBe('responses');
   });
 
   it('converts the model settings context size from K to tokens', async () => {
@@ -139,6 +154,19 @@ describe('AgentPlatformService', () => {
     expect(result.tool_end.node_ids).toEqual([operations[0].node.id]);
     expect(result.tool_end.created).toEqual([operations[0].node.id]);
     expect(result.tool_end.updated).toEqual([]);
+  });
+
+  it('maps previz scope to reviewable production metadata', async () => {
+    const { service, canvas } = setup();
+    await service.tool(rc, 'canvas_apply_ops', {
+      tool_call_id: 'create-sequence-previz',
+      args: { ops: [{ op: 'create_node', tempId: 'sequence', kind: 'image', label: '全篇｜多格草稿', prompt: '黑白铅笔多格故事板总览', previzScope: 'sequence' }] },
+    });
+
+    const operations = (canvas.applyOps.mock.calls as any[])[0][2];
+    expect(operations[0].node.data.production).toEqual({
+      kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'pending',
+    });
   });
 
   it('validates generation and executes real generation jobs after approval', async () => {
@@ -267,6 +295,42 @@ describe('AgentPlatformService', () => {
     }));
     expect(generation.create.mock.calls[0][0].prompt).not.toContain('图片3＝');
     expect(generation.create.mock.calls[0][0].prompt).toContain('禁止复制三视图排版');
+    expect(generation.create.mock.calls[0][0].prompt).toContain('必须输出单幅、单镜头插画');
+  });
+
+  it('blocks media generation until the required previz is approved', async () => {
+    const { service, canvas, generation, node } = setup();
+    (node.data as any).production = { kind: 'storyboardPreviz', previzScope: 'shot', reviewStatus: 'pending' };
+    const sequence = {
+      id: 'sequence', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { title: '全篇｜多格草稿', production: { kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'pending' } },
+    };
+    canvas.getState.mockResolvedValue({ revision: 3, nodes: [node, sequence], edges: [] } as any);
+    const proposal = await service.propose(rc, 'generate', { items: [{ node_id: node.id }] });
+    const outcome = service.resolve('generate', proposal.payload, { decision: 'approve' });
+
+    const execution = await service.execute(rc, 'generate', 'approval-previz-pending', outcome);
+
+    expect(execution.status).toBe('failed');
+    expect(execution.result.failed[0].error).toContain('确认全篇草稿');
+    expect(generation.create).not.toHaveBeenCalled();
+  });
+
+  it('allows legacy storyboard generation while an unrelated sequence draft is pending', async () => {
+    const { service, canvas, generation, node } = setup();
+    node.data.title = '旧镜头｜分镜图';
+    const sequence = {
+      id: 'sequence', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { title: '全篇｜多格草稿', production: { kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'pending' } },
+    };
+    canvas.getState.mockResolvedValue({ revision: 3, nodes: [node, sequence], edges: [] } as any);
+    const proposal = await service.propose(rc, 'generate', { items: [{ node_id: node.id }] });
+    const outcome = service.resolve('generate', proposal.payload, { decision: 'approve' });
+
+    const execution = await service.execute(rc, 'generate', 'approval-legacy-storyboard', outcome);
+
+    expect(execution.status).toBe('executed');
+    expect(generation.create).toHaveBeenCalled();
   });
 
   it('supports partial delete decisions and rejects empty approvals', async () => {

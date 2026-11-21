@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import { Test, TestingModule } from '@nestjs/testing';
 import { AiService } from './ai.service';
-import { backend } from '@/common/llm/agents';
+import { writeWorkspaceFile } from '@/common/llm/pi/workspace';
 import {
   FILE_NOTE_PREFIX,
   FILE_NOTE_SUFFIX,
@@ -9,12 +9,15 @@ import {
 
 const mockAgent = { streamEvents: jest.fn() };
 const mockChatModel = { stream: jest.fn() };
+const mockCreateAgentWithModel = jest.fn(() => mockAgent);
+const mockModelsRuntime = jest.fn();
 
 jest.mock('@/common/llm/agents', () => ({
-  createAgentWithModel: () => mockAgent,
-  backend: {
-    write: jest.fn(),
-  },
+  createAgentWithModel: (...args: unknown[]) => mockCreateAgentWithModel(...args),
+}));
+
+jest.mock('@/common/llm/pi/workspace', () => ({
+  writeWorkspaceFile: jest.fn(),
 }));
 
 jest.mock('@/common/llm', () => ({
@@ -30,17 +33,16 @@ async function* makeAsyncIterable<T>(items: T[]) {
 describe('AiService', () => {
   let service: AiService;
   const streamEventsMock = mockAgent.streamEvents as jest.Mock;
-  const backendWriteMock = backend.write as jest.Mock;
+  const backendWriteMock = writeWorkspaceFile as jest.Mock;
 
   beforeEach(async () => {
     jest.clearAllMocks();
-
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AiService,
         {
           provide: require('../models/models.service').ModelsService,
-          useValue: { runtime: jest.fn().mockResolvedValue({}) },
+          useValue: { runtime: mockModelsRuntime },
         },
         {
           provide: require('../canvas/agent-canvas.service').AgentCanvasService,
@@ -55,6 +57,7 @@ describe('AiService', () => {
     }).compile();
 
     service = module.get<AiService>(AiService);
+    mockModelsRuntime.mockResolvedValue({});
   });
 
   it('should be defined', () => {
@@ -81,6 +84,50 @@ describe('AiService', () => {
       { type: 'msg_chunk', content: 'lo' },
       { type: 'msg_end' },
     ]);
+  });
+
+  it('passes the request abort signal to the Pi agent runtime', async () => {
+    streamEventsMock.mockResolvedValue({
+      messages: makeAsyncIterable([]),
+      toolCalls: makeAsyncIterable([]),
+      output: Promise.resolve({ messages: [] }),
+    });
+    const controller = new AbortController();
+
+    for await (const _event of service.stream(
+      'hi',
+      undefined,
+      controller.signal,
+    )) {
+      // Consume the stream.
+    }
+
+    expect(streamEventsMock).toHaveBeenCalledWith(
+      { messages: 'hi' },
+      { version: 'v3' },
+      controller.signal,
+    );
+  });
+
+  it('resolves the image model only when the image tool needs it', async () => {
+    streamEventsMock.mockResolvedValue({
+      messages: makeAsyncIterable([]),
+      toolCalls: makeAsyncIterable([]),
+      output: Promise.resolve({ messages: [] }),
+    });
+
+    for await (const _event of service.stream('make an image')) {
+      // Consume the stream.
+    }
+
+    const [, imageRuntime] = mockCreateAgentWithModel.mock.calls[0] as unknown as [
+      unknown,
+      () => Promise<unknown>,
+    ];
+    expect(typeof imageRuntime).toBe('function');
+    expect(mockModelsRuntime).not.toHaveBeenCalledWith(undefined, 'image');
+    await imageRuntime();
+    expect(mockModelsRuntime).toHaveBeenCalledWith(undefined, 'image');
   });
 
   it('falls back to the final ai output when nothing was streamed', async () => {
@@ -132,6 +179,7 @@ describe('AiService', () => {
         messages: 'inspect' + FILE_NOTE_PREFIX + '/notes.md' + FILE_NOTE_SUFFIX,
       },
       { version: 'v3' },
+      undefined,
     );
     expect(events).toContainEqual({ type: 'msg_chunk', content: 'done' });
   });

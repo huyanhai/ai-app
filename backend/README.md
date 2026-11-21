@@ -34,6 +34,14 @@ $ pnpm install
 
 ## Running the app
 
+Agent 已作为 workspace 依赖注入 NestJS，与后端共用 3000 端口，无需另起 8090 服务。
+在仓库根目录执行 `pnpm backend` 只启动后端和内置 Agent，`pnpm dev` 同时启动前端（3001）。
+开发启动和构建会自动编译 Agent，开发模式也会监听 Agent 源码变更。
+
+默认沿用仓库根目录的 `agent/data/agent.db`。`AGENT_DB_PATH` 可指定绝对路径或相对仓库根目录的路径；
+生产环境须配置 `AGENT_SERVICE_TOKEN`（至少 32 字符）和 `AGENT_ID_KEY`（或 `APP_SERVER_ID_KEY`）。
+内置 Agent 通过后端本机的 `/internal/platform/v1` 调用平台和模型接口，无需配置 `AGENT_SERVICE_URL`、`AGENT_LISTEN` 或 `AGENT_BRIDGE_URL`。
+
 ```bash
 # development
 $ pnpm run start
@@ -42,6 +50,7 @@ $ pnpm run start
 $ pnpm run start:dev
 
 # production mode
+$ pnpm run build
 $ pnpm run start:prod
 ```
 

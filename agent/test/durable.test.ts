@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { configFromEnv, startDurable, type DurableConfig } from "../src/durable.ts";
+import {
+  configFromEnv,
+  createDurableRuntime,
+  startDurable,
+  type DurableConfig,
+} from "../src/durable.ts";
 import { createIdCodec } from "../src/ids.ts";
 import { fakeGo } from "./fake-go.ts";
 
@@ -82,6 +85,131 @@ async function withService(
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("嵌入运行时：不监听端口，进程内请求保留鉴权，关闭后会话仍能恢复", () =>
+  withService(async (_u, cfg) => {
+    const { listen: _listen, ...runtimeCfg } = cfg;
+    const codec = createIdCodec(ID_KEY);
+    const sessionsUrl = `/canvas/${codec.encode(7n)}/agent/sessions`;
+    const headers = { "x-agent-service-token": TOKEN, "x-agent-user": "1" };
+    const runtime = await createDurableRuntime(runtimeCfg, () => {});
+    let sessionId = "";
+    try {
+      assert.equal(runtime.app.server.listening, false);
+      assert.equal(runtime.app.server.address(), null);
+      const health = await runtime.app.inject({ url: "/health" });
+      assert.deepEqual([health.statusCode, health.json()], [200, { ok: true }]);
+      assert.equal((await runtime.app.inject({ url: "/agent/models" })).statusCode, 401);
+      assert.equal(
+        (
+          await runtime.app.inject({
+            url: "/agent/models",
+            headers: { "x-agent-service-token": TOKEN },
+          })
+        ).statusCode,
+        401,
+        "服务令牌不能代替用户身份",
+      );
+      const models = await runtime.app.inject({ url: "/agent/models", headers });
+      assert.equal(models.statusCode, 200);
+      assert.equal(models.json().data[0].key, "claude");
+      const created = await runtime.app.inject({
+        method: "POST",
+        url: sessionsUrl,
+        headers,
+        payload: { title: "嵌入持久化" },
+      });
+      assert.equal(created.json().code, 0);
+      sessionId = created.json().data.id;
+      assert.equal(runtime.app.server.listening, false);
+    } finally {
+      await runtime.close();
+      await runtime.close();
+    }
+    const reopened = await createDurableRuntime(runtimeCfg, () => {});
+    try {
+      const list = await reopened.app.inject({ url: sessionsUrl, headers });
+      assert.equal(list.statusCode, 200);
+      assert.deepEqual(
+        list.json().data.map((s: { id: string; title: string }) => [s.id, s.title]),
+        [[sessionId, "嵌入持久化"]],
+      );
+    } finally {
+      await reopened.close();
+    }
+  }));
+
+test("嵌入运行时立即对账先完成后登记的生成任务，无需等两分钟", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "durable-watch-"));
+  const taskId = "cmjob1234567890123456789012";
+  let runtime: Awaited<ReturnType<typeof createDurableRuntime>> | undefined;
+  let runId = "";
+  const go = await fakeGo({
+    turns: [
+      { tools: [{ id: "c_generate", name: "generate_media", args: { items: [{ nodeId: "n1" }] } }] },
+      { text: "生成已提交" },
+    ],
+    propose: {
+      generate: {
+        payload: { items: [{ node_id: "n1", label: "镜头" }], wait: true },
+        quote_credits: 0, summary: "生成镜头", content: "等待批准",
+      },
+    },
+    execute: async () => {
+      assert.equal(await runtime!.engine.taskSettled(runId, taskId, "succeeded"), false,
+        "生成先完成，此时等待批还未登记");
+      return {
+        status: "executed", result: { tasks: [{ node_id: "n1", task_id: taskId }] },
+        outcome_text: "已提交",
+      };
+    },
+    taskStates: (ids) => ids.map((id) => ({ task_id: id, status: "succeeded", kind: "image", outputs: [] })),
+  });
+  try {
+    runtime = await createDurableRuntime({
+      ...configFromEnv({ ...base, AGENT_DB_PATH: join(dir, "agent.sqlite"), AGENT_BRIDGE_URL: go.url }),
+    }, () => {});
+    const headers = { "x-agent-service-token": TOKEN, "x-agent-user": "1" };
+    const codec = createIdCodec(ID_KEY);
+    const created = await runtime.app.inject({
+      method: "POST", url: `/canvas/${codec.encode(7n)}/agent/sessions`, headers,
+      payload: { title: "极速生成", model_key: "claude" },
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const sid = created.json().data.id;
+    const started = await runtime.app.inject({
+      method: "POST", url: `/agent/sessions/${sid}/runs`, headers,
+      payload: { message: "生成镜头" },
+    });
+    assert.equal(started.statusCode, 202, started.body);
+    runId = codec.decodeDecimal(started.json().data.id)!;
+    await runtime.engine.idle();
+    const events = await runtime.app.inject({ url: `/agent/sessions/${sid}/events?after=0`, headers });
+    const approval = events.json().data.find((event: { type: string }) => event.type === "approval.created");
+    assert.ok(approval);
+    const decided = await runtime.app.inject({
+      method: "POST", url: `/agent/approvals/${approval.data.id}/decision`, headers,
+      payload: { decision: "approve" },
+    });
+    assert.equal(decided.statusCode, 200, decided.body);
+    await runtime.engine.idle();
+    const sessionId = codec.decodeDecimal(sid)!;
+    const deadline = Date.now() + 5000;
+    while ((await runtime.engine.watches("1", sessionId)).length > 0) {
+      assert.ok(Date.now() < deadline, "等待批应立即对账并清除");
+      await sleep(15);
+    }
+    assert.ok(go.seen.some((request) => request.path.endsWith("/tasks/status")));
+    const settledEvents = await runtime.app.inject({ url: `/agent/sessions/${sid}/events?after=0`, headers });
+    assert.ok(settledEvents.json().data.filter((event: { type: string }) => event.type === "run.status")
+      .every((event: { run_id: string }) => event.run_id === started.json().data.id),
+      "默认不额外开启审查运行，已有运行仍可接收结果");
+  } finally {
+    await runtime?.close();
+    await go.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("启动：建数据目录和库、起 REST；/health 不要令牌；REST 要令牌和用户；数据重启后还在", () =>
   withService(async (_u, cfg, go) => {
@@ -216,81 +344,6 @@ test("停机：关闭后不再接受请求；关闭是幂等的", () =>
     await a.close();
     await assert.rejects(fetch(`${a.url}/health`));
   }));
-
-test("服务入口（真起进程）：启动、/health、收到 SIGTERM 正常退出，日志里没有令牌和密钥", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "durable-proc-"));
-  const go = await fakeGo({ turns: [] });
-  try {
-    const env = {
-      PATH: process.env.PATH ?? "",
-      ...base,
-      AGENT_DB_PATH: join(dir, "agent.sqlite"),
-      AGENT_BRIDGE_URL: go.url,
-      AGENT_LISTEN: "127.0.0.1:0",
-    };
-    // Windows 的 kill(SIGTERM) 会直接终止进程；测试预加载通过 IPC 在子进程触发同一停机处理器。
-    const signalShim =
-      process.platform === "win32"
-        ? ["--import", "data:text/javascript,process.on('message',()=>process.emit('SIGTERM'))"]
-        : [];
-    const child = spawn(
-      "node",
-      [
-        "--disable-warning=ExperimentalWarning",
-        ...signalShim,
-        fileURLToPath(new URL("../src/serve.ts", import.meta.url)),
-      ],
-      { env, stdio: ["ignore", "pipe", "ignore", "ipc"] },
-    );
-    // 日志写标准输出（JSON 行，见 src/log.ts）
-    let err = "";
-    child.stdout!.on("data", (c) => (err += c));
-    const exited = new Promise<number | null>((r) => child.on("close", r));
-    let addr = "";
-    for (let i = 0; i < 500 && !addr; i++) {
-      addr = /"addr":"([^"]+)"/.exec(err)?.[1] ?? "";
-      await sleep(20);
-    }
-    if (!addr) child.kill("SIGKILL"); // 断言失败也不能留下进程
-    assert.ok(addr, "没有启动：" + err);
-    assert.match(err, /Agent 服务已启动/);
-    for (const line of err.trim().split("\n")) {
-      const rec = JSON.parse(line); // 每一行都是合法 JSON，带统一的时间、级别和服务名
-      assert.equal(rec.service, "agent");
-      assert.ok(rec.time && rec.level, "缺时间或级别：" + line);
-    }
-    assert.equal((await fetch(`http://${addr}/health`)).status, 200);
-    if (process.platform === "win32") child.send("SIGTERM");
-    else child.kill("SIGTERM");
-    assert.equal(await exited, 0);
-    assert.ok(!err.includes(TOKEN) && !err.includes(ID_KEY), "日志里不能出现令牌和密钥");
-  } finally {
-    await go.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("服务入口：durable 模式缺配置时直接退出并说清楚", async () => {
-  const child = spawn(
-    "node",
-    [
-      "--disable-warning=ExperimentalWarning",
-      fileURLToPath(new URL("../src/serve.ts", import.meta.url)),
-    ],
-    {
-      env: {
-        PATH: process.env.PATH ?? "",
-        AGENT_SERVICE_TOKEN: TOKEN,
-        AGENT_DB_PATH: "/tmp/x.sqlite",
-      },
-      stdio: ["ignore", "pipe", "ignore"],
-    },
-  );
-  let err = "";
-  child.stdout!.on("data", (c) => (err += c));
-  assert.equal(await new Promise((r) => child.on("close", r)), 1);
-  assert.match(err, /AGENT_BRIDGE_URL/);
-});
 
 test("ID 密钥自检：和 Go 一致 /health 是 200；不一致 /health 是 503 并说明；Go 改对之后恢复", async () => {
   const dir = mkdtempSync(join(tmpdir(), "durable-"));

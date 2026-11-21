@@ -1,5 +1,12 @@
-import { ProductionPlanner } from './production.planner';
+import {
+  inferProductionComedyMode,
+  ProductionPlanner,
+} from './production.planner';
 import { createChatModel } from '@/common/llm';
+import {
+  ProductionComedyReviewSchema,
+  ProductionRequirementsSchema,
+} from './production.types';
 
 jest.mock('@/common/llm', () => ({ createChatModel: jest.fn() }));
 
@@ -206,6 +213,38 @@ const passingComedyScore = {
 };
 
 describe('ProductionPlanner creative guidance', () => {
+  it.each([
+    ['搞笑但保留角色剧情', 'general'],
+    ['无对白夸张肢体喜剧', 'silent-physical'],
+    ['搞笑动画，没有对白', 'silent-physical'],
+    ['搞笑动画，不需要对白', 'silent-physical'],
+    ['倒霉熊风格，但写全新剧情', 'silent-physical'],
+    ['搞笑动画，不强制无对白，保留对白喜剧', 'general'],
+    ['动画短片，角色不说话', 'none'],
+    ['严肃题材，虽然有点搞笑但不要笑点', 'none'],
+    ['一个不是喜剧的悲伤故事，不添加笑点', 'none'],
+    ['家庭故事，没有笑点，以悲伤收束', 'none'],
+  ] as const)('detects comedy mode for %s', (source, expected) => {
+    expect(inferProductionComedyMode(source)).toBe(expected);
+  });
+
+  it.each([
+    ['一个不是喜剧的故事，不添加笑点', 'none'],
+    ['旧稿没有笑点，请改成搞笑故事', 'general'],
+  ] as const)('keeps the semantic requirements decision: %s', async (input, comedyMode) => {
+    const planner = new ProductionPlanner({} as any);
+    (planner as any).model = jest.fn().mockResolvedValue({
+      withStructuredOutput: () => ({
+        streamEvents: async function* () {
+          yield { event: 'on_chain_end', data: { output: {
+            status: 'ready', brief: input, questions: [], comedyMode,
+          } } };
+        },
+      }),
+    });
+    expect((await planner.requirements(input)).comedyMode).toBe(comedyMode);
+  });
+
   it('disables SenseNova reasoning only for the review model', async () => {
     const runtime = jest
       .fn()
@@ -333,6 +372,215 @@ describe('ProductionPlanner creative guidance', () => {
     expect(calls).toBe(1);
     expect(messages[0]).toContain('生活化改编与导演规则');
     expect(messages[1]).toContain('只有与已给事实冲突');
+  });
+
+  it('adds general comedy performance without replacing an independent workflow', async () => {
+    const comedyPerformance = {
+      characterDrivers: [{
+        character: '小鹿', goal: '藏住打嗝', comicTrait: '过度在意礼貌',
+        strategy: '假装展示物品', choicePattern: '尴尬时就把事情演得更郑重',
+      }],
+      rule: '小鹿每次假装动作，旁边的道具都会真实响应',
+      beats: [{
+        beat: '道具回应', setup: '小鹿抬手准备致意', choice: '把打嗝伪装成鞠躬',
+        payoff: '帽子随动作飞出', reaction: '小鹿保持微笑，眼神追着帽子',
+        change: '朋友开始配合把尴尬当礼节', rhythm: '短暂蓄势后快速兑现，留停顿',
+      }],
+    };
+    const generatedStory = {
+      workflow: 'animated-visual-comedy',
+      comedyDesign: { mode: 'rivalry' },
+      title: '礼貌的打嗝', synopsis: '小鹿越掩饰越明显',
+      story: '小鹿为了藏住打嗝，选择把每次失控都演成郑重的礼节。',
+      sourceBasis: ['用户要求保留角色剧情'], creativeAdditions: [],
+      storyArc: { goal: '藏住打嗝', obstacle: '动作总暴露', action: '假装礼节', result: '朋友看穿', change: '小鹿接受尴尬' },
+      comedyMode: 'general', comedyPerformance,
+      visualStyle: '二维动画', ratio: '16:9',
+    };
+    let storyPrompt = '';
+    const planner = new ProductionPlanner({} as any);
+    (planner as any).model = jest.fn().mockResolvedValue({
+      stream: async (input: any[]) => {
+        storyPrompt = input.map((message) => String(message.content)).join('\n');
+        return (async function* () {
+          yield { text: JSON.stringify(generatedStory) };
+        })();
+      },
+    });
+
+    const story = await planner.story(
+      '一个搞笑短片，保留角色剧情',
+      undefined,
+      undefined,
+      { comedyMode: 'general', workflow: 'classical-poetry-live-action' },
+    );
+
+    expect(story).toMatchObject({
+      workflow: 'classical-poetry-live-action',
+      comedyMode: 'general',
+      comedyPerformance,
+    });
+    expect(storyPrompt).toContain('setup');
+    expect(storyPrompt).toContain('不强制无对白');
+    expect(story).not.toHaveProperty('comedyDesign');
+  });
+
+  it('uses evidence based comedy checks without the legacy numeric score gate', async () => {
+    const checks = [
+      { target: 'character choice', category: 'agency', passed: true, evidence: '她主动把打嗝演成鞠躬', problem: '' },
+      { target: 'setup and payoff', category: 'performance', passed: false, evidence: '帽子飞出后没有反应停顿', problem: '兑现之后缺少角色反应' },
+      { target: 'beat variety', category: 'variety', passed: true, evidence: '下一次选择改变了策略', problem: '' },
+      { target: 'duration', category: 'pacing', passed: true, evidence: '关键动作穿插反应留白', problem: '' },
+      { target: 'state', category: 'continuity', passed: true, evidence: '她将打嗝伪装成鞠躬，帽子飞出。', problem: '' },
+    ];
+    let reviewPrompt = '';
+    const planner = new ProductionPlanner({} as any);
+    (planner as any).model = jest.fn().mockResolvedValue({
+      withStructuredOutput: (_schema: unknown, options: { name: string }) => ({
+        invoke: async (messages: any[]) => {
+          expect(options.name).toBe('review_comedy_performance');
+          reviewPrompt = messages.map((message) => String(message.content)).join('\n');
+          return { comedyChecks: checks, issues: [] };
+        },
+      }),
+    });
+
+    const review = await planner.reviewStory(
+      '搞笑短片',
+      {
+        comedyMode: 'general', story: '她将打嗝伪装成鞠躬，帽子飞出。',
+        comedyPerformance: { reaction: '只存在于规划中的反应停顿' },
+      },
+    );
+
+    expect(review.issues).toContainEqual(expect.objectContaining({
+      severity: 'blocking',
+      evidence: '帽子飞出后没有反应停顿',
+    }));
+    expect(reviewPrompt).toContain('不要使用固定笑点数量或反转数量');
+    expect(reviewPrompt).not.toContain('综合评分低于 9');
+    expect(reviewPrompt).not.toContain('只存在于规划中的反应停顿');
+  });
+
+  it('flags dialogue in a silent physical-comedy story', async () => {
+    const planner = new ProductionPlanner({} as any);
+    (planner as any).model = jest.fn().mockResolvedValue({
+      withStructuredOutput: () => ({
+        invoke: async () => ({
+          comedyChecks: [
+            { target: '人物行动', category: 'agency', passed: true, evidence: '她追着帽子跑', problem: '' },
+            { target: '动作兑现', category: 'performance', passed: true, evidence: '帽子落进篮子', problem: '' },
+            { target: '节拍变化', category: 'variety', passed: true, evidence: '朋友改变策略', problem: '' },
+            { target: '节奏', category: 'pacing', passed: true, evidence: '动作后留有反应', problem: '' },
+            { target: '状态连续', category: 'continuity', passed: true, evidence: '帽子落进篮子后她收起帽子', problem: '' },
+          ],
+          issues: [],
+        }),
+      }),
+    });
+
+    const review = await planner.reviewStory('无对白夸张肢体喜剧', {
+      comedyMode: 'silent-physical',
+      story: '她大喊道：“我的帽子！”',
+    });
+
+    expect(review.issues).toContainEqual(expect.objectContaining({
+      severity: 'blocking',
+      problem: '无声喜剧的正文依赖对白、旁白或字幕表达',
+    }));
+  });
+
+  it.each(['全片无对白，无旁白，无字幕。她追着帽子跑。', '【无对白，无字幕】她停住了。', '旁白：无。她收起帽子。'])(
+    'accepts silent direction without inventing dialogue: %s', async (story) => {
+      const planner = new ProductionPlanner({} as any);
+      (planner as any).model = jest.fn().mockResolvedValue({
+        withStructuredOutput: () => ({
+          invoke: async () => ({
+            comedyChecks: ['agency', 'performance', 'variety', 'pacing', 'continuity'].map((category) => ({
+              target: category, category, passed: true, evidence: story, problem: '',
+            })),
+            issues: [],
+          }),
+        }),
+      });
+      const review = await planner.reviewStory('无声搞笑动画', { story, comedyMode: 'silent-physical' });
+      expect(review.issues).toEqual([]);
+    },
+  );
+
+  it('honors the saved comedy mode even when previous notes mention a serious tone', async () => {
+    const planner = new ProductionPlanner({} as any);
+    const invoke = jest.fn().mockResolvedValue({
+      comedyChecks: ['agency', 'performance', 'variety', 'pacing', 'continuity'].map((category) => ({
+        target: category, category, passed: true, evidence: '她把打嗝演成鞠躬', problem: '',
+      })),
+      issues: [],
+    });
+    const structured = jest.fn().mockReturnValue({ invoke });
+    (planner as any).model = jest.fn().mockResolvedValue({ withStructuredOutput: structured });
+    await planner.reviewStory('过去要求保持严肃，现已确认喜剧', { story: '她把打嗝演成鞠躬' }, undefined, { comedyMode: 'general' });
+    expect(structured).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name: 'review_comedy_performance' }));
+  });
+
+  it('repairs review JSON when the structured runnable throws a schema error', async () => {
+    const planner = new ProductionPlanner({} as any);
+    const invalid = ProductionComedyReviewSchema.safeParse({ issues: [] });
+    if (invalid.success) throw new Error('Expected the review to require comedy checks');
+    const review = {
+      comedyChecks: ['agency', 'performance', 'variety', 'pacing', 'continuity'].map((category) => ({
+        target: category, category, passed: true, evidence: '她把打嗝演成鞠躬', problem: '',
+      })),
+      issues: [],
+    };
+    const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(review) });
+    (planner as any).model = jest.fn().mockResolvedValue({
+      withStructuredOutput: () => ({ invoke: async () => { throw invalid.error; } }),
+      invoke,
+    });
+    await expect(planner.reviewStory('喜剧', { story: '她把打嗝演成鞠躬', comedyMode: 'general' })).resolves.toEqual(review);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries an undefined story review once with its JSON schema', async () => {
+    const planner = new ProductionPlanner({} as any);
+    const review = {
+      comedyChecks: ['agency', 'performance', 'variety', 'pacing', 'continuity'].map((category) => ({
+        target: category, category, passed: true, evidence: '她把打嗝演成鞠躬', problem: '',
+      })),
+      issues: [],
+    };
+    const structuredInvoke = jest.fn().mockResolvedValue(undefined);
+    const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(review) });
+    (planner as any).model = jest.fn().mockResolvedValue({
+      withStructuredOutput: () => ({ invoke: structuredInvoke }),
+      invoke,
+    });
+
+    await expect(planner.reviewStory('喜剧', {
+      story: '她把打嗝演成鞠躬', comedyMode: 'general',
+    })).resolves.toEqual(review);
+
+    expect(structuredInvoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const retryPrompt = invoke.mock.calls[0][0].at(-1).content;
+    expect(retryPrompt).toContain('"type":"object"');
+    expect(retryPrompt).toContain('"comedyChecks"');
+    expect(retryPrompt).toContain('"minItems":5');
+    expect(retryPrompt).toContain('"continuity"');
+  });
+
+  it('recovers an empty structured stream with one validated JSON retry', async () => {
+    const planner = new ProductionPlanner({} as any);
+    const expected = { status: 'ready', brief: '原创无声喜剧', questions: [], comedyMode: 'silent-physical' };
+    const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(expected) });
+    const model = {
+      withStructuredOutput: () => ({ stream: async function* () { yield {}; } }),
+      invoke,
+    };
+    await expect((planner as any).structuredStage(
+      model, ProductionRequirementsSchema, [], 'test_stage', jest.fn(),
+    )).resolves.toEqual(expected);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it('streams partial structured output and returns the validated script', async () => {

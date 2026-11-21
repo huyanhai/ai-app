@@ -1,6 +1,6 @@
 "use client";
 
-import { ComponentRef, Fragment, RefObject, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ComponentRef, Fragment, RefObject, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, createPortal, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import {
   Environment,
@@ -90,12 +90,12 @@ function SceneLights({ settings }: { settings: StageSettings }) {
 
 function CameraModel({ target = [0, 1, 0], roll = 0 }: { target?: StagePoint; roll?: number }) {
   const body = useRef<THREE.Group>(null);
-  useFrame(() => {
+  useLayoutEffect(() => {
     if (!body.current) return;
     body.current.lookAt(...target);
     body.current.rotateY(Math.PI);
     body.current.rotateZ(THREE.MathUtils.degToRad(roll));
-  });
+  }, [target, roll]);
   return (
     <>
       <group ref={body}>
@@ -611,7 +611,8 @@ function Exposure({ value }: { value: number }) {
 
 function PreviewCamera({ object }: { object?: StageObject }) {
   const camera = useThree((state) => state.camera);
-  useFrame(() => {
+  const invalidate = useThree((state) => state.invalidate);
+  useLayoutEffect(() => {
     const position = object?.position ?? [0, 1.6, 4];
     camera.position.set(...position);
     camera.up.set(0, 1, 0);
@@ -621,7 +622,8 @@ function PreviewCamera({ object }: { object?: StageObject }) {
       camera.fov = object?.fov ?? 50;
       camera.updateProjectionMatrix();
     }
-  });
+    invalidate();
+  }, [camera, invalidate, object]);
   return null;
 }
 
@@ -699,6 +701,8 @@ function GroundPlacement({ onPlace }: { onPlace?: (position: [number, number, nu
 }
 
 function World({ settings, objects, selectedId, tool, preview = false, playing = false, currentTime = 0, resetKey, focusKey, bottomOffset = 0, placing = false, pathDraft, showPath = true, onSelect, onTransform, onPlace, onAddAction, onStartPath, onPathPoint, poseMode, selectedBone, onSelectBone, onPoseChange, cameraPreset, labelRefs }: SceneProps & { labelRefs: LabelRefs }) {
+  const invalidate = useThree((state) => state.invalidate);
+  useEffect(() => invalidate(), [invalidate, settings, objects, selectedId, tool, preview, playing, currentTime, resetKey, focusKey, bottomOffset, placing, pathDraft, showPath, poseMode, selectedBone, cameraPreset]);
   const animatedObjects = objects.map((object) => {
     if (object.type === "camera") return {
       ...object,
@@ -778,6 +782,7 @@ export function StageScene(props: SceneProps) {
   return (
     <div className="relative size-full overflow-hidden">
       <Canvas
+      frameloop={props.playing ? "always" : "demand"}
       className={props.canvasClassName ?? (props.preview ? "stage-preview-canvas" : "stage-main-canvas")}
       shadows
       dpr={[1, 1.5]}

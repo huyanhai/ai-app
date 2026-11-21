@@ -4,7 +4,7 @@ describe('Agent development defaults', () => {
   const env = { ...process.env };
   afterEach(() => { process.env = { ...env }; });
 
-  it('matches agent/src/dev.ts exactly', () => {
+  it('provides shared development defaults for the embedded runtime', () => {
     delete process.env.AGENT_SERVICE_TOKEN;
     delete process.env.AGENT_ID_KEY;
     delete process.env.APP_SERVER_ID_KEY;

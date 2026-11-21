@@ -26,7 +26,7 @@ import { useAgentSettings } from "@/store/agent-settings";
 import { ADMIN_SESSION_SCOPE, useAgentStore } from "@/store/agent";
 import { visibleSessions } from "@/lib/agent/drama";
 import { activeRunId, emptySession } from "@/lib/agent/session-state";
-import { buildRunStrip, buildStatusLine, buildTimeline } from "@/lib/agent/timeline";
+import { buildRunStrip, buildStatusLine, buildTimelineBase, withTimelineStream } from "@/lib/agent/timeline";
 import { activeWatches, ensureNotificationPermission, summarizeWatches } from "@/lib/agent/watch";
 import { AgentApiError } from "@/lib/agent/http";
 import { toast } from "@/lib/agent/toast";
@@ -159,10 +159,15 @@ export function useAgentController({
     if (sessionId) void useAgentStore.getState().loadOlder(sessionId);
   }, [sessionId]);
 
-  const activeRun = useMemo(() => activeRunId(state), [state]);
-  const timeline = useMemo(() => buildTimeline(state, sentContexts), [state, sentContexts]);
-  const strip = useMemo(() => buildRunStrip(state, hiddenPlans), [state, hiddenPlans]);
-  const statusLine = useMemo(() => buildStatusLine(state), [state]);
+  const activeRun = useMemo(() => activeRunId(state), [state.runs]);
+  const timelineBase = useMemo(
+    () => buildTimelineBase(state, sentContexts),
+    [state.events, state.runs, state.approvals, sentContexts],
+  );
+  const timeline = useMemo(() => withTimelineStream(timelineBase, state.stream), [timelineBase, state.stream]);
+  const strip = useMemo(() => buildRunStrip(state, hiddenPlans), [state.events, state.runs, state.plans, hiddenPlans]);
+  const hasStreamText = Boolean(state.stream.text);
+  const statusLine = useMemo(() => buildStatusLine(state), [state.events, state.runs, state.compacting, hasStreamText]);
   /** 进行中那一轮在等你决定的审批或提问（运行到审批就暂停，同一时间最多一个）：决定框钉在输入框的位置 */
   const pending = useMemo(() => {
     if (!activeRun) return null;

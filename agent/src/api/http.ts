@@ -77,7 +77,7 @@ const DECIDE: FieldSpec[] = [
 const SETTLED_STATUSES = ["succeeded", "failed", "expired", "canceled", "missing"] as const;
 const DECIMAL_ID = /^[1-9][0-9]{0,19}$/;
 const TASK_SETTLED: FieldSpec[] = [
-  { key: "task_id", label: "task_id", kind: "string", required: true, max: 20 },
+  { key: "task_id", label: "task_id", kind: "string", required: true, max: 128 },
   { key: "run_id", label: "run_id", kind: "string", required: true, max: 20 },
   { key: "status", label: "status", kind: "string", required: true, oneof: SETTLED_STATUSES },
 ];
@@ -164,8 +164,8 @@ export function createApiApp(o: ApiOptions): FastifyInstance {
     // 门铃：Go 在生成任务进入终态的同一个事务里入队，由 River 调到这里；没有用户，只认服务令牌
     app.post("/internal/v1/watches/task-settled", async (req, reply) => {
       const b = validateBody(req.body ?? {}, TASK_SETTLED);
-      if (!DECIMAL_ID.test(b.task_id) || !DECIMAL_ID.test(b.run_id))
-        throw Err.invalidParams("task_id 和 run_id 必须是正整数的十进制字符串");
+      if (!/^[A-Za-z0-9_-]+$/.test(b.task_id) || !DECIMAL_ID.test(b.run_id))
+        throw Err.invalidParams("task_id 必须是有效任务标识，run_id 必须是正整数的十进制字符串");
       await service.taskSettled(b.run_id, b.task_id, b.status);
       return ok(reply, { accepted: true });
     });

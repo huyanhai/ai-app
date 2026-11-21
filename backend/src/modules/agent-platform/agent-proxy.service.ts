@@ -1,19 +1,13 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { Readable } from 'node:stream';
+import { Injectable } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { serviceToken } from './platform.types';
+import { AgentRuntimeService } from './agent-runtime.service';
 
 @Injectable()
 export class AgentProxyService {
+  constructor(private readonly runtime: AgentRuntimeService) {}
+
   async forward(req: Request, res: Response) {
-    const target = process.env.AGENT_SERVICE_URL || 'http://127.0.0.1:8090';
-    let base: URL;
-    try {
-      base = new URL(target);
-      if (!['http:', 'https:'].includes(base.protocol)) throw new Error();
-    } catch {
-      throw new ServiceUnavailableException('Agent 服务地址必须是 http(s) URL');
-    }
     const original = req.originalUrl || req.url;
     const path = original
       .replace(/^\/api\/v1(?=\/)/, '')
@@ -32,29 +26,22 @@ export class AgentProxyService {
       body = typeof req.body === 'string' || Buffer.isBuffer(req.body) ? req.body.toString() : JSON.stringify(req.body);
       if (!headers.has('content-type')) headers.set('content-type', 'application/json');
     }
-    let upstream: globalThis.Response;
+    let upstream: Awaited<ReturnType<AgentRuntimeService['inject']>>;
     try {
-      upstream = await fetch(new URL(path, base), {
-        method: req.method, headers, body, redirect: 'manual',
+      upstream = await this.runtime.inject({
+        method: req.method as Parameters<AgentRuntimeService['inject']>[0]['method'], url: path,
+        headers: Object.fromEntries(headers), payload: body,
       });
     } catch {
       if (!res.headersSent) res.status(503).json({ code: 503, msg: 'Agent 服务暂时不可用' });
       return;
     }
-    res.status(upstream.status);
-    upstream.headers.forEach((value, name) => {
+    res.status(upstream.statusCode);
+    for (const [name, value] of Object.entries(upstream.headers)) {
       if (!['content-length', 'transfer-encoding', 'connection', 'content-encoding'].includes(name.toLowerCase())) {
-        res.setHeader(name, value);
+        if (value !== undefined) res.setHeader(name, value);
       }
-    });
-    if (!upstream.body) {
-      res.end();
-      return;
     }
-    const stream = Readable.fromWeb(upstream.body as any);
-    stream.on('error', () => {
-      if (!res.writableEnded) res.end();
-    });
-    stream.pipe(res);
+    res.end(upstream.rawPayload);
   }
 }

@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 import { ShotBriefDescriptionSchema, type ShotBriefDescription, type CharacterInScene } from '../models';
 
@@ -118,7 +118,7 @@ const VisDescDecompositionSchema = z.object({
 // ── Agent ──
 
 export class StoryboardArtist {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /**
    * 为单个剧本场景设计完整故事板，返回镜头序列。

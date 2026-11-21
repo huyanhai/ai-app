@@ -42,6 +42,7 @@ const setup = () => {
     canvasState: { findUnique: jest.fn(), update: jest.fn(async () => ({})) },
   };
   prisma.$transaction = jest.fn(async (callback) => callback(prisma));
+  const runtime = { taskSettled: jest.fn(async () => {}) };
   const service = new AgentPlatformService(
     prisma as any,
     models as any,
@@ -52,8 +53,9 @@ const setup = () => {
     { get: jest.fn(async () => null) } as any,
     { names: jest.fn(async () => new Set(['short-drama-develop'])) } as any,
     generation as any,
+    runtime as any,
   );
-  return { service, canvas, models, generation, prisma, node };
+  return { service, canvas, models, generation, prisma, node, runtime };
 };
 
 describe('AgentPlatformService', () => {
@@ -170,7 +172,7 @@ describe('AgentPlatformService', () => {
   });
 
   it('validates generation and executes real generation jobs after approval', async () => {
-    const { service, generation, canvas } = setup();
+    const { service, generation, canvas, runtime } = setup();
     const proposal = await service.propose(rc, 'generate', { items: [{ node_id: 'image-node' }] });
     expect(proposal.is_error).toBe(false);
     expect(proposal.payload.items[0]).toMatchObject({ node_id: 'image-node', model_key: 'image-model', count: 1 });
@@ -189,6 +191,92 @@ describe('AgentPlatformService', () => {
       action: 'update_node', id: 'image-node', data: expect.objectContaining({ status: ChunkStatus.SUCCESS, url: 'https://cdn/image.png' }),
     }]);
     expect(await service.execute(rc, 'generate', 'approval-cuid', outcome)).toBe(execution);
+    expect(generation.create).toHaveBeenCalledTimes(1);
+    expect(runtime.taskSettled).toHaveBeenCalledWith(rc.run_id, 'job-cuid', 'succeeded');
+  });
+
+  it.each(['succeeded', 'failed'])('notifies the embedded runtime of persisted %s tasks', async (status) => {
+    const { service, generation, runtime } = setup();
+    generation.get.mockResolvedValueOnce({
+      id: 'job-cuid', kind: 'image', status, urls: status === 'succeeded' ? ['https://cdn/image.png'] : [],
+      modelName: '图片模型', error: status === 'failed' ? 'generation failed' : null,
+    } as any);
+
+    await (service as any).runGeneration(rc, 'job-cuid', 'image-node', 'image');
+
+    expect(runtime.taskSettled).toHaveBeenCalledWith(rc.run_id, 'job-cuid', status);
+  });
+
+  it('keeps a successful node successful when the completion notification fails', async () => {
+    const { service, canvas, runtime, prisma } = setup();
+    runtime.taskSettled.mockRejectedValueOnce(new Error('runtime temporarily unavailable'));
+
+    await (service as any).runGeneration(rc, 'job-cuid', 'image-node', 'image');
+
+    expect(canvas.applyOps).toHaveBeenCalledTimes(1);
+    expect(canvas.applyOps).toHaveBeenCalledWith(rc.canvas_id, rc.run_id, [{
+      action: 'update_node', id: 'image-node', data: expect.objectContaining({ status: ChunkStatus.SUCCESS }),
+    }]);
+    expect(prisma.generationRecord.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies completion even when canvas projection fails', async () => {
+    const { service, canvas, runtime } = setup();
+    canvas.applyOps.mockRejectedValueOnce(new Error('canvas temporarily unavailable'));
+
+    await (service as any).runGeneration(rc, 'job-cuid', 'image-node', 'image');
+
+    expect(runtime.taskSettled).toHaveBeenCalledWith(rc.run_id, 'job-cuid', 'succeeded');
+    expect(canvas.applyOps).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates one output per approved generation task regardless of node config count', async () => {
+    const { service, generation, node } = setup();
+    node.data.config.count = 3;
+    const proposal = await service.propose(rc, 'generate', {
+      items: [{ node_id: node.id, count: 2 }],
+    });
+    const outcome = service.resolve('generate', proposal.payload, {
+      decision: 'approve',
+      items: [{ index: 0, count: 2 }],
+    });
+
+    const result = await service.execute(
+      rc,
+      'generate',
+      'approval-count-is-task-quantity',
+      outcome,
+    );
+
+    expect(result.result.tasks).toHaveLength(2);
+    expect(generation.create).toHaveBeenCalledTimes(2);
+    expect(generation.create.mock.calls.map(([input]) => input.config.count)).toEqual([
+      1,
+      1,
+    ]);
+    expect(node.data.config.count).toBe(3);
+  });
+
+  it('shares one in-flight execution when an approval is retried concurrently', async () => {
+    const { service, canvas, generation, node } = setup();
+    let releaseState!: (state: any) => void;
+    canvas.getState.mockImplementationOnce(
+      () => new Promise((resolve) => (releaseState = resolve)) as any,
+    );
+    const outcome = service.resolve(
+      'generate',
+      { items: [{ node_id: node.id, model_key: 'image-model', count: 1 }] },
+      { decision: 'approve' },
+    );
+
+    const first = service.execute(rc, 'generate', 'approval-concurrent', outcome);
+    const retry = service.execute(rc, 'generate', 'approval-concurrent', outcome);
+    await new Promise(setImmediate);
+    expect(canvas.getState).toHaveBeenCalledTimes(1);
+    releaseState({ revision: 3, nodes: [node], edges: [] });
+
+    const [firstResult, retryResult] = await Promise.all([first, retry]);
+    expect(retryResult).toBe(firstResult);
     expect(generation.create).toHaveBeenCalledTimes(1);
   });
 
@@ -234,8 +322,68 @@ describe('AgentPlatformService', () => {
     expect(generation.create).toHaveBeenCalledWith(expect.objectContaining({
       referenceUrl: '/character.png',
       config: expect.objectContaining({ referenceUrls: ['/character.png', 'https://cdn/scene.png'] }),
-      prompt: expect.stringContaining('图片1＝倒霉熊 · 角色三视图\n图片2＝夏日公园 · 场景参考图'),
     }));
+    expect(generation.create.mock.calls[0][0].prompt.split('\n').filter((line) => /^图片\d+＝/.test(line))).toEqual([
+      expect.stringContaining('图片1＝倒霉熊 · 角色三视图'),
+      expect.stringContaining('图片2＝夏日公园 · 场景参考图'),
+    ]);
+  });
+
+  it.each(['sequence', 'shot'] as const)('preserves %s previz scope and subject identities across duplicate image references', async (previzScope) => {
+    const { service, generation, canvas, node } = setup();
+    node.data.title = '多格草稿';
+    node.data.text = '小企鹅和倒霉熊在夏日公园野餐';
+    (node.data as any).production = { kind: 'storyboardPreviz', previzScope, reviewStatus: 'pending' };
+    const penguin = {
+      id: 'penguin-subject', type: 'subjectNode', position: { x: 0, y: 0 },
+      data: { name: '小企鹅', title: '角色设定', url: '/penguin.png' },
+    };
+    const duplicate = {
+      id: 'penguin-image', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { title: '重复角色图', url: '/penguin.png' },
+    };
+    const bear = {
+      id: 'bear-subject', type: 'subjectNode', position: { x: 0, y: 0 },
+      data: { name: '倒霉熊', title: '角色设定', url: '/bear.png' },
+    };
+    const scene = {
+      id: 'scene-image', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { title: '夏日公园', url: 'https://cdn/scene.png', production: { kind: 'sceneReference' } },
+    };
+    const blankSubject = {
+      id: 'empty-subject', type: 'subjectNode', position: { x: 0, y: 0 },
+      data: { name: '无图片角色', url: ' ' },
+    };
+    const sequence = {
+      id: 'approved-sequence', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { title: '全篇草稿', production: { kind: 'storyboardPreviz', previzScope: 'sequence', reviewStatus: 'approved' } },
+    };
+    const references = [penguin, duplicate, bear, blankSubject, scene];
+    canvas.getState.mockResolvedValue({
+      revision: 3, nodes: [node, ...references, sequence],
+      edges: references.map((reference) => ({ id: `${reference.id}-edge`, source: reference.id, target: node.id })),
+    } as any);
+    const proposal = await service.propose(rc, 'generate', { items: [{ node_id: node.id }] });
+    const outcome = service.resolve('generate', proposal.payload, { decision: 'approve' });
+
+    const execution = await service.execute(rc, 'generate', `approval-subject-references-${previzScope}`, outcome);
+
+    expect(execution.status).toBe('executed');
+    expect(generation.create).toHaveBeenCalledWith(expect.objectContaining({
+      referenceUrl: '/penguin.png',
+      config: expect.objectContaining({ previzScope, referenceUrls: ['/penguin.png', '/bear.png', 'https://cdn/scene.png'] }),
+    }));
+    const prompt = generation.create.mock.calls[0][0].prompt;
+    expect(prompt.split('\n').filter((line) => /^图片\d+＝/.test(line))).toEqual([
+      expect.stringContaining('图片1＝小企鹅（主体身份参考'),
+      expect.stringContaining('图片2＝倒霉熊（主体身份参考'),
+      expect.stringContaining('图片3＝夏日公园（场景空间布局参考'),
+    ]);
+    expect(prompt).not.toContain('重复角色图');
+    expect(prompt).not.toContain('无图片角色');
+    expect(prompt).not.toContain('必须输出单幅、单镜头插画');
+    expect(prompt).not.toContain('分镜参考要求：');
+    expect(prompt).not.toContain('场景图只参考环境与美术风格');
   });
 
   it('infers and connects storyboard character references when the model omitted edges', async () => {
@@ -261,6 +409,35 @@ describe('AgentPlatformService', () => {
       referenceUrl: '/character.png',
       config: expect.objectContaining({ referenceUrls: ['/character.png'] }),
       prompt: expect.stringContaining('图片1＝倒霉熊三视图（夏季服装版）'),
+    }));
+  });
+
+  it('infers unconnected subjects from their name without matching unlabeled node IDs', async () => {
+    const { service, generation, canvas, node } = setup();
+    node.data.title = '分镜图';
+    node.data.text = '小企鹅在沙滩上捡起椰子';
+    const penguin = {
+      id: 'penguin-subject', type: 'subjectNode', position: { x: 0, y: 0 },
+      data: { name: '小企鹅', url: '/penguin.png' },
+    };
+    const unlabeled = {
+      id: '小企鹅', type: 'imageNode', position: { x: 0, y: 0 },
+      data: { url: '/unlabeled.png' },
+    };
+    canvas.getState.mockResolvedValue({ revision: 3, nodes: [node, penguin, unlabeled], edges: [] } as any);
+    const proposal = await service.propose(rc, 'generate', { items: [{ node_id: node.id }] });
+    const outcome = service.resolve('generate', proposal.payload, { decision: 'approve' });
+
+    const execution = await service.execute(rc, 'generate', 'approval-inferred-subject', outcome);
+
+    expect(execution.status).toBe('executed');
+    expect(canvas.applyOps).toHaveBeenCalledWith(rc.canvas_id, rc.run_id, [{
+      action: 'connect', source: penguin.id, target: node.id,
+    }]);
+    expect(generation.create).toHaveBeenCalledWith(expect.objectContaining({
+      referenceUrl: '/penguin.png',
+      config: expect.objectContaining({ referenceUrls: ['/penguin.png'] }),
+      prompt: expect.stringContaining('图片1＝小企鹅（主体身份参考'),
     }));
   });
 
@@ -291,8 +468,11 @@ describe('AgentPlatformService', () => {
     expect(generation.create).toHaveBeenCalledWith(expect.objectContaining({
       referenceUrl: '/shared.png',
       config: expect.objectContaining({ referenceUrls: ['/shared.png', '/penguin.png'] }),
-      prompt: expect.stringContaining('图片1＝倒霉熊 · 角色三视图\n图片2＝小企鹅 · 角色三视图'),
     }));
+    expect(generation.create.mock.calls[0][0].prompt.split('\n').filter((line) => /^图片\d+＝/.test(line))).toEqual([
+      expect.stringContaining('图片1＝倒霉熊 · 角色三视图'),
+      expect.stringContaining('图片2＝小企鹅 · 角色三视图'),
+    ]);
     expect(generation.create.mock.calls[0][0].prompt).not.toContain('图片3＝');
     expect(generation.create.mock.calls[0][0].prompt).toContain('禁止复制三视图排版');
     expect(generation.create.mock.calls[0][0].prompt).toContain('必须输出单幅、单镜头插画');

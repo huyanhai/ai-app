@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 
 // ============================================================
 // NovelCompressor — 小说压缩器
@@ -68,7 +68,7 @@ export class NovelCompressor {
   private chunkOverlap: number;
 
   constructor(
-    private model: ChatOpenAI,
+    private model: PiChatModel,
     options?: { chunkSize?: number; chunkOverlap?: number },
   ) {
     this.chunkSize = options?.chunkSize ?? 65536;

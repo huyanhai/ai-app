@@ -463,7 +463,7 @@ test("门铃（Go → Agent）：只认服务令牌，不要用户头；认识�
       assert.deepEqual([unknownRun.status, unknownRun.body.code], [404, 60014]);
 
       for (const [name, body] of Object.entries({
-        "任务 id 不是数字": { task_id: "abc", run_id: run.id, status: "succeeded" },
+        "任务 id 含非法字符": { task_id: "bad/id", run_id: run.id, status: "succeeded" },
         "运行 id 是 JSON 数字": { task_id: "101", run_id: 7, status: "succeeded" },
         状态不是终态: { task_id: "101", run_id: run.id, status: "running" },
         缺状态: { task_id: "101", run_id: run.id },
@@ -474,6 +474,28 @@ test("门铃（Go → Agent）：只认服务令牌，不要用户头；认识�
     },
     { engine: { piClock: true } },
   ));
+
+test("门铃接受后端 cuid 任务标识，不将它当作数字解析", () => {
+  const taskId = "cmjob1234567890123456789012";
+  return withHttp(
+    {
+      ...WATCH_GO,
+      execute: () => ({
+        status: "executed",
+        result: { tasks: [{ node_id: "n1", task_id: taskId }] },
+        outcome_text: "任务已提交",
+      }),
+    },
+    async (h, e) => {
+      const run = await waiting(h, e);
+      const result = await h.call("POST", "/internal/v1/watches/task-settled", {
+        run_id: run.id, task_id: taskId, status: "succeeded",
+      });
+      assert.deepEqual([result.status, result.body.data], [200, { accepted: true }]);
+    },
+    { engine: { piClock: true, autoTaskFollowUp: false } },
+  );
+});
 
 test("删除会话：它的后台等待一并收掉（不会留下没人认领的监听任务）", () =>
   withHttp(

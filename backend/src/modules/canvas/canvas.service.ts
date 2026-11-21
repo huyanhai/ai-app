@@ -8,13 +8,18 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { normalizeAgentCanvas } from './agent-canvas.service';
 
+type HistorySnapshot = { nodes: unknown[]; edges: unknown[]; agentRunId?: string };
+type HistoryUpdate = { offset: number; keep: number; append: HistorySnapshot[] };
+
 export type CanvasSnapshot = {
   revision?: number;
   viewport?: { x: number; y: number; zoom: number };
   nodes: unknown[];
   edges: unknown[];
-  past: { nodes: unknown[]; edges: unknown[] }[];
-  future: { nodes: unknown[]; edges: unknown[] }[];
+  past?: HistorySnapshot[];
+  future?: HistorySnapshot[];
+  history?: { past: HistoryUpdate; future: HistoryUpdate };
+  preserveAgentHistory?: boolean;
 };
 
 export type GenerationInput = {
@@ -69,6 +74,7 @@ export class CanvasService {
   async list() {
     const states = await this.prisma.canvasState.findMany({
       orderBy: { updatedAt: 'desc' },
+      select: { id: true, title: true, nodes: true, createdAt: true, updatedAt: true },
     });
     return states.map((state) => this.summary(state));
   }
@@ -103,6 +109,42 @@ export class CanvasService {
     };
   }
 
+  async getGraph(id: string, after = -1) {
+    if (!Number.isSafeInteger(after) || after < -1) {
+      throw new BadRequestException('Invalid canvas revision');
+    }
+    const current = await this.prisma.canvasState.findUnique({
+      where: { id }, select: { revision: true },
+    });
+    if (!current || current.revision <= after) return null;
+    const state = await this.prisma.canvasState.findUnique({
+      where: { id }, select: { nodes: true, edges: true, revision: true },
+    });
+    if (!state) return null;
+    const nodes = JSON.parse(state.nodes) as Parameters<typeof normalizeAgentCanvas>[0];
+    const edges = JSON.parse(state.edges) as Parameters<typeof normalizeAgentCanvas>[1];
+    const graph = nodes.some((node) => node.type === 'group')
+      ? normalizeAgentCanvas(nodes, edges) : { nodes, edges };
+    return { ...graph, revision: state.revision };
+  }
+
+  private updateHistory(previous: string, update: HistoryUpdate) {
+    if (!update || !Number.isSafeInteger(update.offset) || update.offset < 0 ||
+      !Number.isSafeInteger(update.keep) || update.keep < 0 ||
+      !Array.isArray(update.append) || update.append.length > 50 ||
+      update.append.some((snapshot) => !snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.edges))) {
+      throw new BadRequestException('Invalid canvas history update');
+    }
+    const snapshots = JSON.parse(previous) as HistorySnapshot[];
+    if (update.offset + update.keep > snapshots.length) {
+      throw new ConflictException('画布历史已更新，请刷新后重试');
+    }
+    return JSON.stringify([
+      ...snapshots.slice(update.offset, update.offset + update.keep),
+      ...update.append,
+    ].slice(-50));
+  }
+
   async save(id: string, body: CanvasSnapshot) {
     if (!Array.isArray(body.nodes) || !Array.isArray(body.edges)) {
       throw new BadRequestException('Invalid canvas snapshot');
@@ -115,11 +157,55 @@ export class CanvasService {
     ) {
       throw new BadRequestException('Invalid canvas viewport');
     }
+    let history: { past?: string; future?: string } = {};
+    let agentHistory: HistorySnapshot[] = [];
+    if (body.preserveAgentHistory && (body.revision === undefined || body.history || !Array.isArray(body.past))) {
+      throw new BadRequestException('Preserving agent history requires a versioned history snapshot');
+    }
+    if (body.history) {
+      if (body.revision === undefined || body.past !== undefined || body.future !== undefined) {
+        throw new BadRequestException('Canvas history updates require a revision');
+      }
+      const current = await this.prisma.canvasState.findUnique({
+        where: { id }, select: { past: true, future: true, revision: true },
+      });
+      if (current && current.revision !== body.revision) {
+        throw new ConflictException('画布已在其他位置更新，请刷新后重试');
+      }
+      history = {
+        past: this.updateHistory(current?.past ?? '[]', body.history.past),
+        future: this.updateHistory(current?.future ?? '[]', body.history.future),
+      };
+    } else {
+      for (const key of ['past', 'future'] as const) {
+        if (body[key] !== undefined) {
+          if (!Array.isArray(body[key])) throw new BadRequestException('Invalid canvas history');
+          history[key] = JSON.stringify(body[key].slice(-50));
+        }
+      }
+      if (body.preserveAgentHistory) {
+        const current = await this.prisma.canvasState.findUnique({
+          where: { id }, select: { past: true, revision: true },
+        });
+        if (current && current.revision !== body.revision) {
+          throw new ConflictException('画布已在其他位置更新，请刷新后重试');
+        }
+        const knownRuns = new Set(body.past.map((snapshot) => snapshot.agentRunId).filter(Boolean));
+        agentHistory = (JSON.parse(current?.past ?? '[]') as HistorySnapshot[])
+          .filter((snapshot) => snapshot.agentRunId && !knownRuns.has(snapshot.agentRunId));
+        if (agentHistory.length) {
+          history.past = JSON.stringify([
+            ...body.past.filter((snapshot) => snapshot.agentRunId),
+            ...agentHistory,
+            ...body.past.filter((snapshot) => !snapshot.agentRunId),
+          ].slice(-50));
+        }
+      }
+    }
     const values = {
       nodes: JSON.stringify(body.nodes),
       edges: JSON.stringify(body.edges),
-      past: JSON.stringify((body.past ?? []).slice(-50)),
-      future: JSON.stringify((body.future ?? []).slice(-50)),
+      ...history,
       ...(body.viewport ? { viewport: JSON.stringify(body.viewport) } : {}),
     };
     if (body.revision === undefined) {
@@ -134,7 +220,10 @@ export class CanvasService {
       where: { id, revision: body.revision },
       data: { ...values, revision: { increment: 1 } },
     });
-    if (updated.count) return { success: true, revision: body.revision + 1 };
+    if (updated.count) return {
+      success: true, revision: body.revision + 1,
+      ...(agentHistory.length ? { agentHistory } : {}),
+    };
     const existing = await this.prisma.canvasState.findUnique({
       where: { id },
     });

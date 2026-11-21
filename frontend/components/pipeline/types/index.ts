@@ -1,7 +1,6 @@
 import { Node } from "@xyflow/react";
 import { IMediaData } from "backend/src/common/utils/ai-stream-utils";
 import { TextScene } from "backend/src/common/utils/text-scene";
-import { HumanMessage } from "langchain";
 
 export type TRatio = `${number}:${number}`;
 
@@ -216,4 +215,10 @@ export type TAllNodes =
   | TNodeShotTable
   | TNodeGroup;
 
-export type TSendMessageContent = HumanMessage["content"][0];
+export type TSendMessageContent = {
+  type: string;
+  text?: string;
+  image_url?: string | { url: string };
+  video_url?: string | { url: string };
+  [key: string]: unknown;
+};

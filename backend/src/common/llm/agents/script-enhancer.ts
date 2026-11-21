@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 
 // ============================================================
@@ -55,7 +55,7 @@ const EnhancedScriptSchema = z.object({
 // ── Agent ──
 
 export class ScriptEnhancer {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /** 对规划剧本做精细化润色：补充感官细节、修复连贯性、优化对话 */
   async enhanceScript(plannedScript: string): Promise<string> {

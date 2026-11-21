@@ -5,6 +5,8 @@
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { FastifyInstance } from "fastify";
+export type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { createApiApp } from "./api/http.ts";
 import { AgentApiService } from "./api/service.ts";
 import { AgentEngine } from "./engine/engine.ts";
@@ -84,16 +86,25 @@ export interface DurableService {
   close(): Promise<void>;
 }
 
+export type DurableRuntimeConfig = Omit<DurableConfig, "listen">;
+
+export interface DurableRuntime {
+  /** 已就绪但不监听端口，宿主通过 inject() 调用现有 REST 接口。 */
+  app: FastifyInstance;
+  engine: AgentEngine;
+  close(): Promise<void>;
+}
+
 export interface DurableOptions {
   /** ID 编码密钥核对的间隔（毫秒），测试用，默认 3000 */
   idCheckIntervalMs?: number;
 }
 
-export async function startDurable(
-  cfg: DurableConfig,
+export async function createDurableRuntime(
+  cfg: DurableRuntimeConfig,
   log: (msg: string, extra?: Record<string, unknown>) => void,
   opts: DurableOptions = {},
-): Promise<DurableService> {
+): Promise<DurableRuntime> {
   mkdirSync(dirname(cfg.dbPath), { recursive: true });
   const runLog = asLogger(log);
   const codec = createIdCodec(cfg.idKey);
@@ -101,6 +112,7 @@ export async function startDurable(
   let engine: AgentEngine | undefined;
   let pusher: EventPusher | undefined;
   let idCheck: IdCheck | undefined;
+  let app: FastifyInstance | undefined;
   const web = new WebAccess({
     dataDir: join(dirname(cfg.dbPath), "web-access"),
     allowFakeIP: cfg.webAllowFakeIP,
@@ -129,17 +141,19 @@ export async function startDurable(
       web,
       storage: await openNodeSqliteStorage(cfg.dbPath, { prefix: "pi_" }),
       resumeWindowMs: cfg.resumeWindowMs,
+      // Generation can finish before the platform response has registered its watch.
+      watchGraceMs: 0,
       onEvent: (ev) => {
         logRunEvent(runLog, ev); // 运行状态变化进日志（run_kind=agent），和 Go 那边的日志用同一个运行编号
         p.publish(ev);
       },
     });
-    const app = createApiApp({
+    const api = (app = createApiApp({
       service: new AgentApiService({ store, engine, platform, codec }),
       codec,
       serviceToken: cfg.serviceToken,
       log,
-    });
+    }));
     // 密钥和 Go 不一致时报不健康：一键升级的就绪检查会失败并自动回退，而不是升级成功后用户发现什么都打不开
     const check = (idCheck = startIdCheck({
       platform,
@@ -147,7 +161,7 @@ export async function startDurable(
       log,
       intervalMs: opts.idCheckIntervalMs,
     }));
-    app.get("/health", async (_req, reply) =>
+    api.get("/health", async (_req, reply) =>
       check.state() === "mismatch"
         ? reply.code(503).send({
             ok: false,
@@ -155,15 +169,15 @@ export async function startDurable(
           })
         : { ok: true },
     );
-    const url = await app.listen({ host: cfg.listen.host, port: cfg.listen.port });
+    await api.ready();
     let closing: Promise<void> | undefined;
     const eng = engine;
     return {
-      url,
+      app: api,
       engine: eng,
       close: () =>
         (closing ??= (async () => {
-          await app.close();
+          await api.close();
           await check.stop();
           await eng.close();
           await p.close(); // 引擎收尾时发的最后几条事件也要推出去
@@ -171,11 +185,27 @@ export async function startDurable(
         })()),
     };
   } catch (e) {
+    await app?.close().catch(() => {});
     await idCheck?.stop();
     await engine?.close().catch(() => {});
     await web.close();
     await pusher?.close(0);
     store.close();
+    throw e;
+  }
+}
+
+export async function startDurable(
+  cfg: DurableConfig,
+  log: (msg: string, extra?: Record<string, unknown>) => void,
+  opts: DurableOptions = {},
+): Promise<DurableService> {
+  const runtime = await createDurableRuntime(cfg, log, opts);
+  try {
+    const url = await runtime.app.listen(cfg.listen);
+    return { url, engine: runtime.engine, close: runtime.close };
+  } catch (e) {
+    await runtime.close().catch(() => {});
     throw e;
   }
 }

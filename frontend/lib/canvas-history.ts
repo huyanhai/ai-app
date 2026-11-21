@@ -16,6 +16,32 @@ export type StoredCanvas = CanvasSnapshot & {
   revision?: number;
 };
 
+export type CanvasHistory = Pick<StoredCanvas, "past" | "future">;
+
+export function mergeAgentHistory(past: CanvasSnapshot[], added: CanvasSnapshot[]) {
+  const known = new Set(past.map((snapshot) => snapshot.agentRunId).filter(Boolean));
+  return [
+    ...past.filter((snapshot) => snapshot.agentRunId),
+    ...added.filter((snapshot) => snapshot.agentRunId && !known.has(snapshot.agentRunId)),
+    ...past.filter((snapshot) => !snapshot.agentRunId),
+  ].slice(-50);
+}
+
+export class CanvasApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+const historyUpdate = (previous: CanvasSnapshot[], next: CanvasSnapshot[]) => {
+  let offset = previous.length;
+  let keep = 0;
+  for (let start = 0; start < previous.length; start += 1) {
+    let count = 0;
+    while (start + count < previous.length && count < next.length && previous[start + count] === next[count]) count += 1;
+    if (count > keep) { offset = start; keep = count; }
+  }
+  return { offset, keep, append: next.slice(keep) };
+};
+
 export type GenerationRecord = {
   id: string;
   nodeId: string;
@@ -44,7 +70,7 @@ const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.message ?? "画布历史请求失败");
+    throw new CanvasApiError(body?.message ?? "画布历史请求失败", response.status);
   }
   return response.json() as Promise<T>;
 };
@@ -111,9 +137,20 @@ export const canvasHistoryApi = {
   uploadAsset: (dataUrl: string) => uploadAsset(dataUrl),
   ensureMp4,
   load: (canvasId: string) => request<StoredCanvas | null>(`/${canvasId}`),
-  save: async (canvasId: string, snapshot: StoredCanvas) => {
-    const externalized = await externalizeAssets(snapshot);
-    return request<{ success: boolean; revision?: number }>(`/${canvasId}`, {
+  loadGraph: (canvasId: string, after: number) =>
+    request<(CanvasSnapshot & { revision: number }) | null>(`/${canvasId}/graph?after=${after}`),
+  save: async (canvasId: string, snapshot: StoredCanvas, previousHistory?: CanvasHistory | null) => {
+    const { past, future, ...graph } = snapshot;
+    const history = previousHistory && snapshot.revision !== undefined
+      ? past === previousHistory.past && future === previousHistory.future ? {} : {
+        history: {
+          past: historyUpdate(previousHistory.past, past),
+          future: historyUpdate(previousHistory.future, future),
+        },
+      }
+      : { past, future, ...(previousHistory === null ? { preserveAgentHistory: true } : {}) };
+    const externalized = await externalizeAssets({ ...graph, ...history });
+    return request<{ success: boolean; revision?: number; agentHistory?: CanvasSnapshot[] }>(`/${canvasId}`, {
       method: "PUT",
       body: JSON.stringify(externalized),
     });

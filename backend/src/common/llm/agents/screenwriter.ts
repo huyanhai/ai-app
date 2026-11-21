@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 
 // ============================================================
@@ -85,7 +85,7 @@ const HUMAN_WRITE_SCRIPT = `<STORY>
 // ── Agent ──
 
 export class Screenwriter {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /** 根据核心创意和用户要求，生成完整故事文档 */
   async developStory(idea: string, userRequirement?: string): Promise<string> {

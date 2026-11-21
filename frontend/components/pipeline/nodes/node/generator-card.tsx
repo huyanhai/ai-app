@@ -98,12 +98,6 @@ const promptReferenceAliases = (reference: PromptReference) => {
     values.add(cleaned);
     const base = cleaned.replace(/[（(].*$/, "").trim();
     if (base) values.add(base);
-    for (const match of cleaned.matchAll(/[（(]([^）)]+)[）)]/g)) {
-      for (const part of match[1].split(/[·•|｜]/)) {
-        const alias = part.replace(/[·\s]*v\d+$/i, "").trim();
-        if (alias) values.add(alias);
-      }
-    }
   };
   add(reference.data.title);
   if ("name" in reference.data) add(reference.data.name);
@@ -188,6 +182,7 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
   const [toolboxOpen, setToolboxOpen] = useState<TToolboxId | null>(null);
   const [editorText, setEditorText] = useState(initialPrompt);
   const editorValueRef = useRef(initialPrompt);
+  const editorNodeIdRef = useRef(id);
   const [referenceQuery, setReferenceQuery] = useState("");
   const [referenceMenuPosition, setReferenceMenuPosition] = useState<{
     left: number;
@@ -207,11 +202,14 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
   } | null>(null);
 
   useEffect(() => {
-    if (editorValueRef.current === initialPrompt) return;
+    const nodeChanged = editorNodeIdRef.current !== id;
+    editorNodeIdRef.current = id;
+    if (!nodeChanged && editorValueRef.current === initialPrompt) return;
     editorValueRef.current = initialPrompt;
-    editorRef.current?.replaceText(initialPrompt);
+    // 切换节点时，带 key 的编辑器已加载该节点的完整草稿，避免再用纯文本覆盖。
+    if (!nodeChanged) editorRef.current?.replaceText(initialPrompt);
     setEditorText(initialPrompt);
-  }, [editorRef, initialPrompt]);
+  }, [editorRef, id, initialPrompt]);
 
   useEffect(() => {
     if (editorRef.current?.getContent().tokens.length) return;
@@ -566,30 +564,30 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
       )}
 
       {/* 导演工具箱弹窗（相机 / 配色 / 风格） */}
-      <CameraModal
+      {toolboxOpen === "camera" && <CameraModal
         open={toolboxOpen === "camera"}
         value={data.config?.toolbox?.camera}
         onClose={() => setToolboxOpen(null)}
         onConfirm={confirmToolbox}
-      />
-      <MovementModal
+      />}
+      {toolboxOpen === "movement" && <MovementModal
         open={toolboxOpen === "movement"}
         value={data.config?.toolbox?.movement}
         onClose={() => setToolboxOpen(null)}
         onConfirm={confirmToolbox}
-      />
-      <PaletteModal
+      />}
+      {toolboxOpen === "palette" && <PaletteModal
         open={toolboxOpen === "palette"}
         value={data.config?.toolbox?.palette}
         onClose={() => setToolboxOpen(null)}
         onConfirm={confirmToolbox}
-      />
-      <StyleModal
+      />}
+      {toolboxOpen === "style" && <StyleModal
         open={toolboxOpen === "style"}
         value={data.config?.toolbox?.style}
         onClose={() => setToolboxOpen(null)}
         onConfirm={confirmToolbox}
-      />
+      />}
       {isFirstAndLastFrame && (
         <Frame
           config={data.config}
@@ -719,16 +717,23 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
                 images={imageNodes}
                 initialState={data.draftState || superjson.stringify(initialPrompt)}
                 noImageMention
+                serializeToken={(token) => `[${token.label}]`}
                 onStateChange={(value) => {
-                  setNodes((nodes) => nodes.map((node) =>
-                    node.id === id ? { ...node, data: { ...node.data, draftState: value } } : node,
-                  ) as TAllNodes[]);
+                  setNodes((nodes) => {
+                    const current = nodes.find((node) => node.id === id);
+                    if (!current || current.data.draftState === value) return nodes;
+                    return nodes.map((node) =>
+                      node.id === id ? { ...node, data: { ...node.data, draftState: value } } : node,
+                    ) as TAllNodes[];
+                  });
                 }}
                 onTextChange={(value, referenceQuery) => {
                   editorValueRef.current = value;
                   setEditorText(value);
-                  setNodes((nodes) => nodes.map((node) =>
-                    node.id === id ? {
+                  setNodes((nodes) => {
+                    const current = nodes.find((node) => node.id === id);
+                    if (!current || current.data.draftText === value) return nodes;
+                    return nodes.map((node) => node.id === id ? {
                       ...node,
                       data: {
                         ...node.data,
@@ -737,8 +742,8 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
                           ? { production: { ...node.data.production, reviewStatus: "pending" as const } }
                           : {}),
                       },
-                    } : node,
-                  ) as TAllNodes[]);
+                    } : node) as TAllNodes[];
+                  });
                   if (referenceQuery != null) {
                     setReferenceQuery(referenceQuery);
                     window.setTimeout(openReferenceMenu, 0);

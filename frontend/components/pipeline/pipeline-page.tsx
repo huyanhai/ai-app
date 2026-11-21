@@ -62,11 +62,16 @@ import {
   TARGET_ANCHOR,
   TARGET_HANDLE,
 } from "@/components/pipeline/constants";
-import { canvasHistoryApi, CanvasSnapshot, type StoredCanvas } from "@/lib/canvas-history";
+import { CanvasApiError, canvasHistoryApi, mergeAgentHistory, CanvasSnapshot, type CanvasHistory, type StoredCanvas } from "@/lib/canvas-history";
 import type { CanvasSummary } from "@/lib/canvas-history";
 import { subjectLibrary } from "@/lib/subject-library";
 import CanvasContextMenu, { CanvasContextAction, CanvasContextState } from "./canvas-context-menu";
 import { useCanvasId } from "@/components/pipeline/canvas-workspace-context";
+
+const DEFAULT_EDGE_OPTIONS = {
+  type: "gradient",
+  style: { stroke: "rgba(255,255,255,0.25)", strokeWidth: 1 },
+};
 
 const makeSnapshot = (nodes: TAllNodes[], edges: Edge[]): CanvasSnapshot => ({
   nodes: nodes.map((node) => ({
@@ -186,7 +191,11 @@ const Flow = () => {
     [nodes, edges],
   );
   const latestSnapshotRef = useRef(currentSnapshot);
-  const lastSavedRef = useRef({ snapshot: currentSnapshot, past, future });
+  const lastSavedRef = useRef({ snapshot: currentSnapshot, past, future, saveVersion: 0 });
+  const savedHistoryRef = useRef<CanvasHistory | null>(null);
+  const remoteHistoryVersionRef = useRef(0);
+  const historyStateRef = useRef({ past, future });
+  historyStateRef.current = { past, future };
   const pendingSnapshotRef = useRef<CanvasSnapshot | null>(null);
   const historyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -212,12 +221,12 @@ const Flow = () => {
   const setCurrentSelectNode = usePipelineStore(
     (state) => state.setCurrentSelectNode,
   );
-  const currentSelectNode = usePipelineStore(
-    (state) => state.currentSelectNode,
+  const currentSelectNodeId = usePipelineStore(
+    (state) => state.currentSelectNode?.id,
   );
   const isBoxSelecting = useStore((state) => state.userSelectionActive);
   const liveSelectedNode =
-    nodes.find((node) => node.id === currentSelectNode?.id) ?? null;
+    nodes.find((node) => node.id === currentSelectNodeId) ?? null;
   const selectedGeneratorNode = !isBoxSelecting && liveSelectedNode &&
     GENERATOR_TYPES.includes(liveSelectedNode.type as NodeType)
     ? liveSelectedNode
@@ -238,9 +247,14 @@ const Flow = () => {
   const showMiniMap = usePipelineStore((state) => state.showMiniMap);
   const showEdges = usePipelineStore((state) => state.showEdges);
 
-  const { setCenter, setViewport, screenToFlowPosition, getZoom, getNode, fitView } =
+  const { setCenter, setViewport, screenToFlowPosition, getZoom, getNode, getNodes, getInternalNode, fitView } =
     useReactFlow<TAllNodes>();
   const updateNodeInternals = useUpdateNodeInternals();
+  const centerGeneratorFrameRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (centerGeneratorFrameRef.current !== null) cancelAnimationFrame(centerGeneratorFrameRef.current);
+  }, []);
 
   useEffect(() => {
     const selectAllNodes = (event: KeyboardEvent) => {
@@ -270,14 +284,22 @@ const Flow = () => {
     canvas: { id: canvasId, graph: currentSnapshot, version: canvasRevisionRef.current },
     getVersion: () => canvasRevisionRef.current,
     mergeVersion: (version) => { canvasRevisionRef.current = version; },
-    hasUnsaved: () => saveTimerRef.current !== null || pendingSnapshotRef.current !== null,
+    hasUnsaved: () => saveVersionRef.current !== lastSavedRef.current.saveVersion ||
+      saveTimerRef.current !== null || pendingSnapshotRef.current !== null,
     nodesRef,
     edgesRef,
     setNodes,
     setEdges,
     skipNextSave: () => { restoringRef.current = true; agentRemoteRef.current = true; },
     markTasksKnown: () => {},
-    resetHistory: () => { setPast((items) => items.filter((item) => item.agentRunId)); setFuture([]); },
+    resetHistory: () => {
+      remoteHistoryVersionRef.current += 1;
+      savedHistoryRef.current = null;
+      const past = historyStateRef.current.past.filter((item) => item.agentRunId);
+      historyStateRef.current = { past, future: [] };
+      setPast(past);
+      setFuture([]);
+    },
     merge: {
       makeNode: (fields) => unflatten(fields) as TAllNodes,
       makeEdge: (fields) => fields as Edge,
@@ -294,22 +316,49 @@ const Flow = () => {
     },
   });
 
-  const persistCanvas = useCallback(async (snapshot: StoredCanvas, saveVersion: number) => {
+  const persistCanvas = useCallback(async (snapshot: StoredCanvas, saveVersion: number, force = false) => {
+    if (!force && saveVersion !== saveVersionRef.current) return;
     setSaveStatus("saving");
     try {
-      let next = snapshot;
+      let next = {
+        ...snapshot,
+        ...makeSnapshot(nodesRef.current, edgesRef.current),
+        ...historyStateRef.current,
+        revision: canvasRevisionRef.current,
+      };
       let result;
+      let historyVersion = remoteHistoryVersionRef.current;
       try {
-        result = await canvasHistoryApi.save(canvasId, next);
+        result = await canvasHistoryApi.save(canvasId, next, savedHistoryRef.current);
       } catch (error) {
-        const revision = await agentSync.autoMerge();
+        if (!(error instanceof CanvasApiError) || error.status !== 409) throw error;
+        const merged = await agentSync.autoMerge();
+        const revision = merged ?? (canvasRevisionRef.current > next.revision ? canvasRevisionRef.current : null);
         if (revision === null) throw error;
         canvasRevisionRef.current = revision;
-        next = { ...snapshot, nodes: nodesRef.current, edges: edgesRef.current, revision };
-        result = await canvasHistoryApi.save(canvasId, next);
+        next = { ...snapshot, ...makeSnapshot(nodesRef.current, edgesRef.current), ...historyStateRef.current, revision };
+        historyVersion = remoteHistoryVersionRef.current;
+        result = await canvasHistoryApi.save(canvasId, next, null);
       }
-      if (result.revision !== undefined) canvasRevisionRef.current = result.revision;
+      if (result.agentHistory?.length) {
+        const sentPast = next.past;
+        next = { ...next, past: mergeAgentHistory(sentPast, result.agentHistory) };
+        const past = historyStateRef.current.past === sentPast
+          ? next.past : mergeAgentHistory(historyStateRef.current.past, result.agentHistory);
+        historyStateRef.current = { ...historyStateRef.current, past };
+        setPast(past);
+      }
+      if (result.revision !== undefined) canvasRevisionRef.current = Math.max(canvasRevisionRef.current, result.revision);
+      if (historyVersion === remoteHistoryVersionRef.current) {
+        savedHistoryRef.current = { past: next.past, future: next.future };
+      }
       agentSync.saved(next, result.revision ?? next.revision ?? canvasRevisionRef.current);
+      lastSavedRef.current = {
+        snapshot: makeSnapshot(next.nodes, next.edges),
+        past: next.past,
+        future: next.future,
+        saveVersion,
+      };
       if (saveVersion === saveVersionRef.current) setSaveStatus("saved");
       return result;
     } catch (error) {
@@ -350,7 +399,8 @@ const Flow = () => {
           agentSync.saved(current, stored.revision ?? 0);
           restoringRef.current = true;
           latestSnapshotRef.current = makeSnapshot(current.nodes, current.edges);
-          lastSavedRef.current = { snapshot: current, past: storedPast, future: storedFuture };
+          lastSavedRef.current = { snapshot: latestSnapshotRef.current, past: storedPast, future: storedFuture, saveVersion: saveVersionRef.current };
+          savedHistoryRef.current = { past: storedPast, future: storedFuture };
           setNodes(current.nodes);
           setEdges(current.edges);
           setPast(storedPast);
@@ -400,18 +450,18 @@ const Flow = () => {
     if (!canvasLoaded) return;
     if (agentRemoteRef.current) {
       agentRemoteRef.current = false;
-      lastSavedRef.current = { snapshot: currentSnapshot, past, future };
+      lastSavedRef.current = { snapshot: currentSnapshot, past, future, saveVersion: saveVersionRef.current };
       return;
     }
     const lastSaved = lastSavedRef.current;
     if (
+      lastSaved.saveVersion === saveVersionRef.current &&
       lastSaved.past === past &&
       lastSaved.future === future &&
       areSnapshotsEqual(lastSaved.snapshot, currentSnapshot)
     ) {
       return;
     }
-    lastSavedRef.current = { snapshot: currentSnapshot, past, future };
     const saveVersion = markCanvasSaving();
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
@@ -478,11 +528,17 @@ const Flow = () => {
     const lastSaved = lastSavedRef.current;
     if (
       !pending && !hadScheduledSave &&
+      lastSaved.saveVersion === saveVersionRef.current &&
       lastSaved.past === nextPast && lastSaved.future === nextFuture &&
       areSnapshotsEqual(lastSaved.snapshot, currentSnapshot)
     ) {
       await saveQueueRef.current;
       return canvasRevisionRef.current;
+    }
+    if (pending) {
+      historyStateRef.current = { past: nextPast, future: nextFuture };
+      setPast(nextPast);
+      setFuture(nextFuture);
     }
     const saveVersion = markCanvasSaving();
     saveQueueRef.current = saveQueueRef.current
@@ -492,14 +548,9 @@ const Flow = () => {
         past: nextPast,
         future: nextFuture,
         revision: canvasRevisionRef.current,
-      }, saveVersion))
+      }, saveVersion, true))
       .then(() => undefined);
     await saveQueueRef.current;
-    lastSavedRef.current = { snapshot: currentSnapshot, past: nextPast, future: nextFuture };
-    if (pending) {
-      setPast(nextPast);
-      setFuture(nextFuture);
-    }
     return canvasRevisionRef.current;
   }, [canvasLoaded, currentSnapshot, future, markCanvasSaving, past, persistCanvas]);
 
@@ -536,8 +587,12 @@ const Flow = () => {
     return () => window.removeEventListener("keydown", handler);
   }, [redo, undo]);
 
-  const centerGeneratorNode = useCallback((nodeId: string) => {
-    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+  const centerGeneratorNode = useCallback((nodeId: string | null) => {
+    if (centerGeneratorFrameRef.current !== null) cancelAnimationFrame(centerGeneratorFrameRef.current);
+    centerGeneratorFrameRef.current = null;
+    if (!nodeId) return;
+    centerGeneratorFrameRef.current = requestAnimationFrame(() => {
+      centerGeneratorFrameRef.current = null;
       const nodeEl = document.querySelector<HTMLElement>(
         `.react-flow__node[data-id="${nodeId}"]`,
       );
@@ -561,12 +616,24 @@ const Flow = () => {
         });
         setCenter(x, y, {
           zoom,
-          duration: 300,
+          duration: 0,
         });
       }
-    }));
-    return () => cancelAnimationFrame(frame);
+    });
   }, [getZoom, screenToFlowPosition, setCenter]);
+
+  const onNodeClick = useCallback((event: ReactMouseEvent) => {
+    window.dispatchEvent(new Event("agent:canvas-node-click"));
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      centerGeneratorNode(null);
+      return;
+    }
+    // Controlled nodes are updated after this handler; internal selection is already current.
+    const selected = getNodes().filter((node) => getInternalNode(node.id)?.selected);
+    const current = selected.length === 1 ? selected[0] : null;
+    setCurrentSelectNode(current);
+    centerGeneratorNode(current && GENERATOR_TYPES.includes(current.type as NodeType) ? current.id : null);
+  }, [centerGeneratorNode, getInternalNode, getNodes, setCurrentSelectNode]);
 
   const onConnect = useCallback(
     (params: Connection) => {
@@ -742,7 +809,7 @@ const Flow = () => {
   const displayEdges = useMemo(() => {
     if (!showEdges) return [];
     const activeIds = new Set(
-      [hoveredNodeId, currentSelectNode?.id].filter(Boolean) as string[],
+      [hoveredNodeId, currentSelectNodeId].filter(Boolean) as string[],
     );
     if (activeIds.size === 0) return edges;
     return edges.map((edge) =>
@@ -750,7 +817,7 @@ const Flow = () => {
         ? { ...edge, data: { ...edge.data, active: true } }
         : edge,
     );
-  }, [edges, showEdges, hoveredNodeId, currentSelectNode]);
+  }, [edges, showEdges, hoveredNodeId, currentSelectNodeId]);
 
   const labelColors = useMemo(
     () =>
@@ -977,6 +1044,7 @@ const Flow = () => {
       edges: stored?.edges ?? [],
       past: stored?.past ?? [],
       future: stored?.future ?? [],
+      revision: stored?.revision,
     });
     setContextMenu(null);
   }, [contextNode]);
@@ -985,7 +1053,7 @@ const Flow = () => {
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (target.isContentEditable || ["INPUT", "TEXTAREA"].includes(target.tagName) || !(event.metaKey || event.ctrlKey)) return;
-      const node = currentSelectNode ? getNode(currentSelectNode.id) : undefined;
+      const node = currentSelectNodeId ? getNode(currentSelectNodeId) : undefined;
       const key = event.key.toLowerCase();
       if (key === "c" && node) {
         event.preventDefault();
@@ -1003,7 +1071,7 @@ const Flow = () => {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [clipboardNode, copyImage, copyNode, currentSelectNode, duplicateNode, getNode, pasteNode]);
+  }, [clipboardNode, copyImage, copyNode, currentSelectNodeId, duplicateNode, getNode, pasteNode]);
 
   return (
     <div className="relative h-svh w-svw overflow-hidden bg-[#0a0a0a]">
@@ -1026,10 +1094,7 @@ const Flow = () => {
         edges={displayEdges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
-        onNodeClick={(_, node) => {
-          window.dispatchEvent(new Event("agent:canvas-node-click"));
-          if (GENERATOR_TYPES.includes(node.type as NodeType)) centerGeneratorNode(node.id);
-        }}
+        onNodeClick={onNodeClick}
         onEdgeClick={onEdgeClick}
         onConnect={onConnect}
         onConnectStart={onConnectStart}
@@ -1060,10 +1125,7 @@ const Flow = () => {
         zoomOnDoubleClick={false}
         fitView={!hasStoredViewport}
         fitViewOptions={{ minZoom: 1, maxZoom: 1 }}
-        defaultEdgeOptions={{
-          type: "gradient",
-          style: { stroke: "rgba(255,255,255,0.25)", strokeWidth: 1 },
-        }}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
       >
         {nodes.length > 0 && (
           <Background

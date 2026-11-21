@@ -96,6 +96,17 @@ function isAgentEvent(value: unknown): value is AgentWireEvent {
     Boolean(event.data) && typeof event.data === "object";
 }
 
+function publishPatch(event: AgentWireEvent, canvasId: string) {
+  if (event.type !== "canvas.patch") return;
+  const patch = event.data as unknown as CanvasPatchDto;
+  if (!Array.isArray(patch.changes)) return;
+  publishCanvasPatch({
+    ...patch,
+    canvas_id: patch.canvas_id || canvasId,
+    run_id: patch.run_id || event.run_id || "",
+  });
+}
+
 function scheduleReconnect(canvasId: string, connection: CanvasConnection) {
   if (connection.clients === 0 || connection.reconnectTimer) return;
   connection.reconnectTimer = setTimeout(() => {
@@ -128,6 +139,7 @@ function connect(canvasId: string, connection: CanvasConnection) {
       const store = useAgentStore.getState();
       const live = store.sessions[event.session_id]?.historyReady ?? false;
       store.handleEvent({ ...event, canvas_id: event.canvas_id ?? canvasId }, { live });
+      if (!live) publishPatch(event, canvasId);
     } catch {
       socket.close();
     }
@@ -158,14 +170,7 @@ export function startAgentCanvasEvents(canvasId: string): () => void {
   };
   connections.set(canvasId, connection);
   const unsubscribeEvents = subscribeLiveAgentEvents((event) => {
-    if (event.canvas_id !== canvasId || event.type !== "canvas.patch") return;
-    const patch = event.data as unknown as CanvasPatchDto;
-    if (!Array.isArray(patch.changes)) return;
-    publishCanvasPatch({
-      ...patch,
-      canvas_id: patch.canvas_id || event.canvas_id,
-      run_id: patch.run_id || event.run_id || "",
-    });
+    if (event.canvas_id === canvasId) publishPatch(event, canvasId);
   });
   let previousSignature = activeSignature(canvasId);
   const unsubscribeStore = useAgentStore.subscribe(() => {

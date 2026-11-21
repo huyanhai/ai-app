@@ -10,11 +10,11 @@ const runtimeModel = {
 
 describe('createChatModel', () => {
   it.each([
-    ['{}', false],
-    ['{"api":"chat"}', false],
-    ['{"api":"responses"}', true],
+    ['{}', 'openai-completions'],
+    ['{"api":"chat"}', 'openai-completions'],
+    ['{"api":"responses"}', 'openai-responses'],
   ])('uses the configured text API for %s', (params, expected) => {
     const model = createChatModel({ ...runtimeModel, params });
-    expect(model.useResponsesApi).toBe(expected);
+    expect(model.definition.api).toBe(expected);
   });
 });

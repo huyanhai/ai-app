@@ -1,5 +1,5 @@
-import { HumanMessage } from 'langchain';
 import { createChatModel, RuntimeModel } from '..';
+import { HumanMessage } from '../pi/messages';
 import { genImage } from './gen-image';
 
 export async function genSceneReferenceImage(

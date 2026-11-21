@@ -8,6 +8,7 @@ import { GenerationService } from '../generation/generation.service';
 import { AgentPlatformService } from './agent-platform.service';
 import { AgentProxyController } from './agent-proxy.controller';
 import { AgentProxyService } from './agent-proxy.service';
+import { AgentRuntimeService } from './agent-runtime.service';
 import { ModelPlatformService } from './model-platform.service';
 import { PlatformAuthGuard } from './platform-auth.guard';
 import { PlatformController } from './platform.controller';
@@ -26,12 +27,13 @@ import { AgentEventsGateway } from './agent-events.gateway';
     GenerationService,
     AgentPlatformService,
     AgentProxyService,
+    AgentRuntimeService,
     ModelPlatformService,
     PlatformAuthGuard,
     AgentAssetService,
     AgentSkillService,
     AgentEventsGateway,
   ],
-  exports: [AgentPlatformService, AgentProxyService],
+  exports: [AgentPlatformService, AgentProxyService, AgentRuntimeService],
 })
 export class AgentPlatformModule {}

@@ -18,7 +18,7 @@ export type AgentSyncDeps<N extends MergeNode, E extends MergeEdge> = {
   /** 打开画布时服务端的内容和版本 */
   initial: { graph: Snapshot; version: number };
   /** 拉服务端最新的画布 */
-  fetchLatest: () => Promise<{ graph: Snapshot; version: number }>;
+  fetchLatest: () => Promise<{ graph: Snapshot; version: number } | null>;
   /** 本地当前认的服务端版本 */
   getVersion: () => number;
   /** 别处的改动已并进本地：把版本接到它 */
@@ -38,6 +38,8 @@ export type AgentSyncDeps<N extends MergeNode, E extends MergeEdge> = {
   ) => void;
   /** 这张画布上现在有没有进行中的 Agent 运行 */
   isAgentActive: () => boolean;
+  /** 连线正常时由事件推送更新画布，轮询只做断线兜底 */
+  isConnected?: () => boolean;
   /** 造节点、造连线、整理顺序（前端运行时的默认值） */
   merge: Pick<MergeOptions<N, E>, "makeNode" | "makeEdge" | "normalize">;
 };
@@ -101,7 +103,7 @@ export function createAgentSync<N extends MergeNode, E extends MergeEdge>(
   /** 拉最新画布并并进本地；服务端没有比本地更新的版本返回 null */
   const resync = async (): Promise<number | null> => {
     const latest = await deps.fetchLatest();
-    if (latest.version <= deps.getVersion()) return null;
+    if (!latest || latest.version <= deps.getVersion()) return null;
     applyRemote(diffGraph(base.graph, latest.graph));
     base = { graph: latest.graph, version: latest.version };
     deps.mergeVersion(latest.version);
@@ -112,7 +114,7 @@ export function createAgentSync<N extends MergeNode, E extends MergeEdge>(
     refresh: (force = false) =>
       serial(async () => {
         const active = deps.isAgentActive();
-        const shouldSync = force || active || wasActive;
+        const shouldSync = force || ((active || wasActive) && !deps.isConnected?.());
         wasActive = active;
         const version = shouldSync ? await resync() : null;
         if (version !== null) touched = true;

@@ -7,20 +7,17 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "backend": "pnpm --filter backend run start:dev",
     "frontend": "pnpm --filter frontend run dev",
-    "agent": "pnpm --filter video-canvas-agent-runtime run serve",
-    "dev": "pnpm --parallel --filter backend --filter frontend --filter video-canvas-agent-runtime run dev"
+    "dev": "pnpm --parallel --filter backend --filter frontend run dev"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "packageManager": "pnpm@10.13.1",
   "dependencies": {
-    "@langchain/openai": "^1.4.7",
     "backend": "workspace:*",
     "cloakbrowser": "^0.3.28",
     "eslint": "^10.4.0",
     "frontend": "workspace:*",
-    "langchain": "^1.4.2",
     "lucide-react": "^1.16.0",
     "superjson": "^2.2.6",
     "typescript": "^6.0.3",

@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 import { CharacterInSceneSchema, type CharacterInScene } from '../models';
 
@@ -49,7 +49,7 @@ const ExtractCharactersSchema = z.object({
 // ── Agent ──
 
 export class CharacterExtractor {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   async extractCharacters(script: string): Promise<CharacterInScene[]> {
     const formatInstructions =

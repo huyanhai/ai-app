@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '@/common/prisma/prisma.service';
 import { ModelsService } from '../models/models.service';
 import { ImageStorageService } from '../canvas/image-storage.service';
@@ -12,7 +12,10 @@ import { genSceneReferenceImage } from '@/common/llm/tools/gen-scene-reference';
 import { storyboardImageLayoutPrompt } from '@/common/llm/prompts/storyboard-image';
 import { genVideo, queryVideoTask } from '@/common/llm/tools/gen-video';
 import { ChunkStatus } from '@/common/utils/ai-stream-utils';
-import { ProductionPlanner } from './production.planner';
+import {
+  ProductionPlanner,
+  type ProductionPlannerContext,
+} from './production.planner';
 import {
   buildProductionGraph,
   buildProductionPrevizGraph,
@@ -28,6 +31,7 @@ import {
 } from './dto/production.dto';
 import {
   ProductionNode,
+  ProductionComedyMode,
   ProductionStreamEvent,
   PRODUCTION_PHASE,
 } from './production.types';
@@ -39,6 +43,9 @@ const ACTIVE_PHASES = [
   PRODUCTION_PHASE.video,
 ];
 const IMAGE_CONCURRENCY = 3;
+const VIDEO_CONCURRENCY = 3;
+const VIDEO_POLL_INTERVAL_MS = 15_000;
+const VIDEO_TIMEOUT_MS = 30 * 60_000;
 
 @Injectable()
 export class ProductionService {
@@ -57,6 +64,25 @@ export class ProductionService {
       return 'classical-poetry-live-action' as const;
     if (idea.includes('动漫视觉喜剧')) return 'animated-visual-comedy' as const;
     return undefined;
+  }
+
+  private plannerContext(project: any, plan?: any): ProductionPlannerContext {
+    const requirements = project.requirements
+      ? JSON.parse(project.requirements)
+      : undefined;
+    const currentPlan = plan ?? (project.plan ? JSON.parse(project.plan) : undefined);
+    const workflow = currentPlan?.workflow ?? this.workflowFor(project.idea);
+    const comedyMode: ProductionComedyMode =
+      requirements?.comedyMode ??
+      currentPlan?.comedyMode ??
+      (workflow === 'animated-visual-comedy' ? 'silent-physical' : 'none');
+    return {
+      comedyMode,
+      workflow,
+      ...(currentPlan?.comedyPerformance
+        ? { comedyPerformance: currentPlan.comedyPerformance }
+        : {}),
+    };
   }
 
   private withTargetDuration<T>(plan: T, idea = ''): T {
@@ -421,11 +447,13 @@ export class ProductionService {
           const brief = project.requirements
             ? JSON.parse(project.requirements).brief
             : project.idea;
+          const context = this.plannerContext(project, plan);
           const story = this.withTargetDuration(
             await this.planner.story(
               `原始输入：${project.idea}\n已确认需求：${brief}`,
               project.modelId,
               onChunk,
+              context,
             ),
             project.idea,
           );
@@ -435,9 +463,14 @@ export class ProductionService {
           const brief = project.requirements
             ? JSON.parse(project.requirements).brief
             : project.idea;
+          const context = this.plannerContext(project, plan);
           const approvedStory =
             project.status === 'story_review'
-              ? { ...plan, storyReview: undefined }
+              ? {
+                  ...plan,
+                  comedyMode: context.comedyMode,
+                  storyReview: undefined,
+                }
               : null;
           const scriptInput = approvedStory
             ? JSON.stringify({
@@ -450,12 +483,12 @@ export class ProductionService {
             scriptInput,
             project.modelId,
             onChunk,
+            context,
           );
           return {
-            ...(this.workflowFor(project.idea)
-              ? { workflow: this.workflowFor(project.idea) }
-              : {}),
             ...script,
+            ...(context.workflow ? { workflow: context.workflow } : {}),
+            comedyMode: context.comedyMode,
             ...(approvedStory
               ? {
                   ...approvedStory,
@@ -654,6 +687,7 @@ export class ProductionService {
         onEvent?.({ type: 'result', project: result });
         return result;
       }
+      const context = this.plannerContext(project, plan);
       const nextPlan =
         input.stage === 'story'
           ? await (async () => {
@@ -665,6 +699,7 @@ export class ProductionService {
                   `原始输入：${project.idea}\n已确认需求：${brief}\n当前故事：${JSON.stringify(plan)}\n用户修改意见：${input.feedback}`,
                   project.modelId,
                   onChunk,
+                  context,
                 ),
                 project.idea,
               );
@@ -672,9 +707,6 @@ export class ProductionService {
             })()
           : input.stage === 'script'
             ? {
-                ...(this.workflowFor(project.idea)
-                  ? { workflow: this.workflowFor(project.idea) }
-                  : {}),
                 ...(await this.planner.script(
                   `原始创意：${project.idea}\n当前剧本：${JSON.stringify(plan)}\n用户修改意见：${input.feedback}\n保留未要求修改的场景 ID。`,
                   project.modelId,
@@ -685,7 +717,10 @@ export class ProductionService {
                       stage: input.stage,
                       data,
                     }),
+                  context,
                 )),
+                ...(context.workflow ? { workflow: context.workflow } : {}),
+                comedyMode: context.comedyMode,
                 ...(plan.storyReview
                   ? {
                       story: plan.story,
@@ -813,11 +848,22 @@ export class ProductionService {
     }
     const nodes = input.nodes.map((node) => ({
       ...node,
-      data: { ...node.data },
+      data: {
+        ...node.data,
+        ...(node.data.production
+          ? { production: { ...node.data.production } }
+          : {}),
+      },
     })) as ProductionNode[];
+    const sourceHashOf = this.sourceHashes(nodes, input.edges);
     nodes.forEach((node) => {
       if (!this.isMediaNode(node)) return;
-      const sourceHash = this.sourceHash(node.id, nodes, input.edges);
+      const sourceHash = sourceHashOf(node.id);
+      if (node.data.production?.sourceHash) {
+        node.data.production.sourceHash = this.normalizeSourceHash(
+          node.data.production.sourceHash,
+        );
+      }
       if (
         node.data.status === ChunkStatus.SUCCESS &&
         node.data.production?.sourceHash &&
@@ -1030,17 +1076,21 @@ export class ProductionService {
       onEvent?.({ type: 'start', projectId: id, stage: 'storyReview' });
       events.push(this.event('storyReview', '正在自动审查故事'));
       try {
+        const context = this.plannerContext(currentProject, currentPlan);
         return await this.planner.reviewStory(
           `原始输入：${project.idea}\n已确认需求：${brief}`,
           currentPlan,
           project.modelId,
+          context,
         );
       } catch {
         events.push(this.event('storyReview', '审查连接中断，正在自动重试'));
+        const context = this.plannerContext(currentProject, currentPlan);
         return this.planner.reviewStory(
           `原始输入：${project.idea}\n已确认需求：${brief}`,
           currentPlan,
           project.modelId,
+          context,
         );
       }
     };
@@ -1074,6 +1124,7 @@ export class ProductionService {
         const blockingIssues = storyReview.issues.filter(
           (issue) => issue.severity === 'blocking',
         );
+        const context = this.plannerContext(currentProject, currentPlan);
         events.push(
           this.event('story', `正在自动优化故事（第 ${repairCount} 轮）`),
         );
@@ -1088,6 +1139,7 @@ export class ProductionService {
             project.modelId,
             (data) =>
               onEvent?.({ type: 'chunk', projectId: id, stage: 'story', data }),
+            context,
           ),
           project.idea,
         );
@@ -1364,8 +1416,46 @@ export class ProductionService {
           return true;
         };
         if (phase === PRODUCTION_PHASE.video) {
-          for (const nodeId of nodeIds) {
-            if (!(await runNode(nodeId))) return;
+          const pending = new Set(nodeIds);
+          const inFlight = new Map<string, Promise<void>>();
+          const edges = this.parseEdges(project.edges);
+          let stopped = false;
+          while (pending.size || inFlight.size) {
+            for (const nodeId of pending) {
+              if (inFlight.size >= VIDEO_CONCURRENCY || stopped) break;
+              if (
+                edges.some(
+                  (edge) =>
+                    edge.target === nodeId &&
+                    (pending.has(edge.source) || inFlight.has(edge.source)),
+                )
+              )
+                continue;
+              pending.delete(nodeId);
+              const generating = runNode(nodeId)
+                .then((keepRunning) => {
+                  if (!keepRunning) stopped = true;
+                })
+                .finally(() => {
+                  inFlight.delete(nodeId);
+                });
+              inFlight.set(nodeId, generating);
+            }
+            if (inFlight.size) await Promise.race(inFlight.values());
+            else if (pending.size) {
+              // A cycle or missing upstream result cannot become ready in this batch.
+              for (const nodeId of pending) {
+                if (!(await runNode(nodeId))) {
+                  stopped = true;
+                  break;
+                }
+              }
+              pending.clear();
+            }
+            if (stopped) {
+              await Promise.all(inFlight.values());
+              return;
+            }
           }
         } else {
           let nextIndex = 0;
@@ -1641,6 +1731,7 @@ export class ProductionService {
       taskId = task.task_id;
       await this.patchProduction(id, nodeId, { taskId });
     }
+    const deadline = Date.now() + VIDEO_TIMEOUT_MS;
     while (true) {
       project = await this.find(id);
       if (
@@ -1648,8 +1739,18 @@ export class ProductionService {
         project.status !== 'media_running'
       )
         return;
-      await new Promise((resolve) => setTimeout(resolve, 15_000));
-      const { output } = await queryVideoTask(taskId, runtimeModel);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('视频生成等待超时，请稍后重试');
+      let timeout: ReturnType<typeof setTimeout>;
+      const { output } = await Promise.race([
+        queryVideoTask(taskId, runtimeModel),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('视频生成等待超时，请稍后重试')),
+            remaining,
+          );
+        }),
+      ]).finally(() => clearTimeout(timeout));
       if (output?.task_status === 'SUCCEEDED') {
         await this.patchNode(id, nodeId, {
           url: output.video_url,
@@ -1691,6 +1792,12 @@ export class ProductionService {
       if (output?.task_status === 'FAILED') {
         throw new Error(output.message || '视频生成任务失败');
       }
+      await new Promise((resolve) =>
+        setTimeout(
+          resolve,
+          Math.min(VIDEO_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())),
+        ),
+      );
     }
   }
 
@@ -1814,37 +1921,94 @@ export class ProductionService {
     nodeId: string,
     nodes: ProductionNode[],
     edges: Record<string, any>[],
-    seen = new Set<string>(),
   ): string {
-    if (seen.has(nodeId)) return '';
-    seen.add(nodeId);
-    const node = nodes.find((item) => item.id === nodeId);
-    if (!node) return '';
-    const incoming = edges
-      .filter(
-        (edge) =>
-          edge.target === nodeId && edge.data?.kind !== 'sceneMembership',
-      )
-      .sort((left, right) => left.source.localeCompare(right.source))
-      .map((edge) => {
-        const source = nodes.find((item) => item.id === edge.source);
+    return this.sourceHashes(nodes, edges)(nodeId);
+  }
+
+  private sourceHashes(nodes: ProductionNode[], edges: Record<string, any>[]) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const incomingById = new Map<string, Record<string, any>[]>();
+    for (const edge of edges) {
+      if (edge.data?.kind === 'sceneMembership') continue;
+      const incoming = incomingById.get(edge.target) ?? [];
+      incoming.push(edge);
+      incomingById.set(edge.target, incoming);
+    }
+    for (const incoming of incomingById.values())
+      incoming.sort((left, right) => left.source.localeCompare(right.source));
+    const hashes = new Map<string, string>();
+    const visiting = new Set<string>();
+    const hash = (nodeId: string): string => {
+      if (visiting.has(nodeId)) return '';
+      const cached = hashes.get(nodeId);
+      if (cached) return cached;
+      const node = byId.get(nodeId);
+      if (!node) return '';
+      visiting.add(nodeId);
+      const incoming = (incomingById.get(nodeId) ?? []).map((edge) => {
         const continuationFrame =
           edge.data?.kind === 'continuity'
-            ? source?.data.production?.lastFrameUrl
+            ? byId.get(edge.source)?.data.production?.lastFrameUrl
             : undefined;
-        return `${this.sourceHash(edge.source, nodes, edges, new Set(seen))}:${continuationFrame ?? ''}`;
+        return `${hash(edge.source)}:${continuationFrame ?? ''}`;
       });
-    const config = { ...node.data.config };
-    delete config.firstFrameUrl;
-    delete config.lastFrameUrl;
-    return JSON.stringify({
-      text: node.data.text,
-      name: node.data.name,
-      description: node.data.description,
-      prompt: node.data.draftText || node.data.production?.prompt,
-      config,
-      incoming,
-    });
+      const config = { ...node.data.config };
+      delete config.firstFrameUrl;
+      delete config.lastFrameUrl;
+      const value = this.hashSourceSignature({
+        text: node.data.text,
+        name: node.data.name,
+        description: node.data.description,
+        prompt: node.data.draftText || node.data.production?.prompt,
+        config,
+        incoming,
+      });
+      visiting.delete(nodeId);
+      hashes.set(nodeId, value);
+      return value;
+    };
+    return hash;
+  }
+
+  private hashSourceSignature(signature: unknown) {
+    return `sha256:${createHash('sha256').update(JSON.stringify(signature)).digest('hex')}`;
+  }
+
+  private normalizeSourceHash(signature: string): string {
+    if (!signature.startsWith('{')) return signature;
+    try {
+      const value = JSON.parse(signature);
+      if (!Array.isArray(value.incoming)) return signature;
+      // Fold old nested JSON signatures so unchanged paid outputs survive the migration.
+      value.incoming = value.incoming.map((incoming: string) => {
+        if (!incoming.startsWith('{')) return incoming;
+        let depth = 0;
+        let quoted = false;
+        let escaped = false;
+        for (let index = 0; index < incoming.length; index++) {
+          const char = incoming[index];
+          if (quoted) {
+            if (escaped) escaped = false;
+            else if (char === '\\') escaped = true;
+            else if (char === '"') quoted = false;
+          } else if (char === '"') quoted = true;
+          else if (char === '{') depth++;
+          else if (char === '}' && --depth === 0) {
+            const end = index + 1;
+            if (incoming[end] !== ':')
+              throw new Error('Invalid legacy signature');
+            return (
+              this.normalizeSourceHash(incoming.slice(0, end)) +
+              incoming.slice(end)
+            );
+          }
+        }
+        throw new Error('Invalid legacy signature');
+      });
+      return this.hashSourceSignature(value);
+    } catch {
+      return signature;
+    }
   }
 
   private isMediaNode(node: ProductionNode) {

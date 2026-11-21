@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 
 // ============================================================
@@ -122,7 +122,7 @@ const PlannedScriptSchema = z.object({
 // ── Agent ──
 
 export class ScriptPlanner {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /**
    * 规划剧本：先通过 Intent Router 判断用户意图（narrative / motion / montage），

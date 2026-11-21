@@ -10,7 +10,7 @@ import {
   type MergeOptions,
 } from "@/lib/agent/graph-changes";
 import { subscribeCanvasPatch } from "@/lib/agent/patch-bus";
-import { startAgentCanvasEvents } from "@/lib/agent/websocket";
+import { isAgentCanvasConnected, startAgentCanvasEvents } from "@/lib/agent/websocket";
 import { activeRunId } from "@/lib/agent/session-state";
 import { useAgentStore } from "@/store/agent";
 import { useAgentHighlight } from "@/store/agent-highlight";
@@ -37,8 +37,8 @@ export function useAgentCanvasSync<N extends MergeNode, E extends MergeEdge>(
     createAgentSync<N, E>({
       initial: { graph: args.canvas.graph, version: args.canvas.version },
       fetchLatest: async () => {
-        const latest = await canvasHistoryApi.load(args.canvas.id);
-        if (!latest) throw new Error("画布不存在");
+        const latest = await canvasHistoryApi.loadGraph(args.canvas.id, args.getVersion());
+        if (!latest) return null;
         return {
           graph: {
             nodes: latest.nodes as unknown as N[],
@@ -67,6 +67,7 @@ export function useAgentCanvasSync<N extends MergeNode, E extends MergeEdge>(
           (session) => sessions[session.id] && activeRunId(sessions[session.id]) !== null,
         );
       },
+      isConnected: () => isAgentCanvasConnected(args.canvas.id),
       merge: args.merge ?? {
         makeNode: (fields) => unflatten(fields) as N,
         makeEdge: (fields) => fields as E,
@@ -82,13 +83,18 @@ export function useAgentCanvasSync<N extends MergeNode, E extends MergeEdge>(
   useEffect(() => startAgentCanvasEvents(args.canvas.id), [args.canvas.id]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void sync.refresh().catch(() => undefined);
-    }, 1000);
+    let stopped = false;
+    let timer: number;
+    const poll = async () => {
+      try { await sync.refresh(); } catch { /* 下一次重试 */ }
+      if (!stopped) timer = window.setTimeout(poll, document.hidden ? 15_000 : 1_000);
+    };
+    timer = window.setTimeout(poll, 1_000);
     const refresh = () => void sync.refresh(true).catch(() => undefined);
     window.addEventListener("agent:canvas-refresh", refresh);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       window.removeEventListener("agent:canvas-refresh", refresh);
     };
   }, [sync]);

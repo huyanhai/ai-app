@@ -1,4 +1,4 @@
-import { HumanMessage } from 'langchain';
+import { HumanMessage } from '@/common/llm/pi/messages';
 import { posix as path } from 'path';
 import { FileUploadDto } from '@/modules/ai/dto/stream.dto';
 import {

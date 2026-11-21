@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 import { CameraSchema, type Camera, type ShotDescription, type ShotBriefDescription } from '../models';
 
@@ -55,7 +55,7 @@ const CameraTreeSchema = z.object({
 // ── Agent ──
 
 export class CameraImageGenerator {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /**
    * 构建摄影机层级树。

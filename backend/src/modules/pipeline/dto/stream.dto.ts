@@ -8,7 +8,7 @@ import {
   IsBoolean,
   IsIn,
 } from 'class-validator';
-import { ContentBlock } from 'langchain';
+import { ContentBlock } from '@/common/llm/pi/messages';
 
 export class ConfigDto {
   @IsString()
@@ -52,6 +52,10 @@ export class ConfigDto {
   @IsString()
   @IsOptional()
   resolution?: string;
+
+  @IsIn(['sequence', 'shot'])
+  @IsOptional()
+  previzScope?: 'sequence' | 'shot';
 }
 
 export class TextListDTO {

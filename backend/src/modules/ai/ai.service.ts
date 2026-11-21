@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { backend, createAgentWithModel } from '@/common/llm/agents';
+import { createAgentWithModel } from '@/common/llm/agents';
 import { FileUploadDto } from './dto/stream.dto';
 import { AsyncQueue } from '@/common/utils/async-queue';
 import {
@@ -21,8 +21,9 @@ import {
   ERR_STREAM_ABORTED,
 } from '@/common/utils/stream-constants';
 import { ModelsService } from '../models/models.service';
-import { AIMessage, BaseMessage, HumanMessage } from 'langchain';
 import { createChatModel } from '@/common/llm';
+import { AIMessage, BaseMessage, HumanMessage } from '@/common/llm/pi/messages';
+import { writeWorkspaceFile } from '@/common/llm/pi/workspace';
 import { extractTextFromContent } from '@/common/utils/message-utils';
 import type { AgentSubjectDto } from '../agent-sessions/dto/agent-stream.dto';
 import { randomUUID } from 'crypto';
@@ -123,10 +124,16 @@ export class AiService {
           runId: randomUUID(),
         })
       : [];
-    const agent = createAgentWithModel(model, options.skillIds, canvasTools);
+    const agent = createAgentWithModel(
+      model,
+      () => this.models.runtime(undefined, 'image'),
+      options.skillIds,
+      canvasTools,
+    );
     const run = (await agent.streamEvents(
       { messages: inputMessages },
       { version: 'v3' },
+      signal,
     )) as AgentRun;
 
     const queue = new AsyncQueue<StreamEvent>();
@@ -204,7 +211,7 @@ export class AiService {
         writeContent = Buffer.from(file.content, 'base64').toString('utf-8');
       }
 
-      await backend.write(file.workspacePath, writeContent);
+      await writeWorkspaceFile(file.workspacePath, writeContent);
     }
   }
 

@@ -1,8 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { HumanMessage } from 'langchain';
-import { tool } from 'langchain';
 import { z } from 'zod';
 import { createChatModel, RuntimeModel } from '..';
+import { HumanMessage } from '../pi/messages';
+import { tool } from '../pi/tools';
 import { extractTextFromContent } from '../../utils/message-utils';
 import {
   AgentCanvasService,
@@ -23,6 +23,57 @@ export const createCanvasTools = (
   images: ImageStorageService,
   context: CanvasToolContext,
 ): any[] => {
+  const supportsVision =
+    JSON.parse(runtimeModel.params || '{}').supportVision === true;
+  const inspectionTools = supportsVision
+    ? [
+        tool(
+          async ({ nodeId, question }) => {
+            const node = await mediaNode(nodeId, 'imageNode');
+            return inspectImage(
+              nodeId,
+              node.data.url,
+              question ??
+                '描述这张图片的主体、构图和可用于后续生成的视觉特征。',
+            );
+          },
+          {
+            name: 'canvas_inspect_image',
+            description: '查看画布图片节点并回答视觉问题。',
+            schema: z
+              .object({
+                nodeId: z.string(),
+                question: z.string().max(4000).optional(),
+              })
+              .strict(),
+          },
+        ),
+        tool(
+          async ({ nodeId, question }) => {
+            const node = await mediaNode(nodeId, 'videoNode');
+            const frame = await images.extractLastFrame(node.data.url);
+            const result = await inspectImage(
+              nodeId,
+              frame,
+              question ??
+                '这是视频的最后一帧。描述画面，并说明仅凭这一帧无法确认的动态效果。',
+            );
+            return { ...result, frame: 'last', audioAnalyzed: false };
+          },
+          {
+            name: 'canvas_inspect_video',
+            description:
+              '通过最后一帧查看画布视频。只能理解该帧画面，不能声称已理解完整运动或音频。',
+            schema: z
+              .object({
+                nodeId: z.string(),
+                question: z.string().max(4000).optional(),
+              })
+              .strict(),
+          },
+        ),
+      ]
+    : [];
   const mediaNode = async (nodeId: string, type: 'imageNode' | 'videoNode') => {
     const state = await canvas.getState(context.canvasId, [nodeId]);
     const node = state.nodes[0] as any;
@@ -111,50 +162,7 @@ export const createCanvasTools = (
           .strict(),
       },
     ),
-    tool(
-      async ({ nodeId, question }) => {
-        const node = await mediaNode(nodeId, 'imageNode');
-        return inspectImage(
-          nodeId,
-          node.data.url,
-          question ?? '描述这张图片的主体、构图和可用于后续生成的视觉特征。',
-        );
-      },
-      {
-        name: 'canvas_inspect_image',
-        description: '查看画布图片节点并回答视觉问题。',
-        schema: z
-          .object({
-            nodeId: z.string(),
-            question: z.string().max(4000).optional(),
-          })
-          .strict(),
-      },
-    ),
-    tool(
-      async ({ nodeId, question }) => {
-        const node = await mediaNode(nodeId, 'videoNode');
-        const frame = await images.extractLastFrame(node.data.url);
-        const result = await inspectImage(
-          nodeId,
-          frame,
-          question ??
-            '这是视频的最后一帧。描述画面，并说明仅凭这一帧无法确认的动态效果。',
-        );
-        return { ...result, frame: 'last', audioAnalyzed: false };
-      },
-      {
-        name: 'canvas_inspect_video',
-        description:
-          '通过最后一帧查看画布视频。只能理解该帧画面，不能声称已理解完整运动或音频。',
-        schema: z
-          .object({
-            nodeId: z.string(),
-            question: z.string().max(4000).optional(),
-          })
-          .strict(),
-      },
-    ),
+    ...inspectionTools,
     tool(
       async ({ nodeId }) => {
         const node = await mediaNode(nodeId, 'videoNode');

@@ -1,5 +1,5 @@
 "use client";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { NodeProps } from "@xyflow/react";
 import { Play } from "lucide-react";
 import { motion } from "motion/react";
@@ -11,6 +11,22 @@ const IMAGE_HEIGHT = 250;
 
 // 即梦风格视频内容卡片：空态居中播放图标，生成后展示视频
 const VideoNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [hovered, setHovered] = useState(false);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const updatePlayback = () => {
+      if (!document.hidden && (selected || hovered)) void video.play().catch(() => undefined);
+      else video.pause();
+    };
+    updatePlayback();
+    document.addEventListener("visibilitychange", updatePlayback);
+    return () => {
+      document.removeEventListener("visibilitychange", updatePlayback);
+      video.pause();
+    };
+  }, [data.url, data.status, selected, hovered]);
   const [width, height] = useMemo(() => {
     if (data.config?.ratio) {
       const [w, h] = data.config.ratio.split(":").map(Number);
@@ -35,12 +51,15 @@ const VideoNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
       <motion.div
         className="relative overflow-hidden rounded-2xl bg-[#1f1f22] border border-white/5 transition-all duration-500"
         style={{ width, height }}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
       >
         {data.status === ChunkStatus.SUCCESS && data.url && (
           <video
+            ref={videoRef}
             className="max-w-full max-h-full w-full h-full object-cover"
             src={data.url}
-            autoPlay
+            preload="metadata"
             loop
             muted
             controls

@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { HumanMessage } from 'langchain';
+import { HumanMessage } from '@/common/llm/pi/messages';
 import {
   buildInputMessages,
   isTextMimeType,

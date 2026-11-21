@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -101,7 +102,7 @@ function MessageChip({ chip, node }: { chip: Chip; node?: RefNode }) {
   );
 }
 
-export function MessageText({
+export const MessageText = memo(function MessageText({
   text,
   refNodes = [],
 }: {
@@ -127,7 +128,7 @@ export function MessageText({
       )}
     </>
   );
-}
+});
 
 export function MessageList({
   ctl,
@@ -671,7 +672,7 @@ function Steer({
   );
 }
 
-export function Assistant({
+export const Assistant = memo(function Assistant({
   item,
   showThinking,
   copied,
@@ -733,4 +734,4 @@ export function Assistant({
       )}
     </div>
   );
-}
+});

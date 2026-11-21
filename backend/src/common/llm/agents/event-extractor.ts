@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { EventSchema, type Event, formatEvent } from '../models';
 
 // ============================================================
@@ -42,7 +42,7 @@ const HUMAN_PROMPT = `<NOVEL_TEXT_START>
 // ── Agent ──
 
 export class EventExtractor {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /**
    * Extract all events from a novel. Continuously calls extractNextEvent until is_last is true.

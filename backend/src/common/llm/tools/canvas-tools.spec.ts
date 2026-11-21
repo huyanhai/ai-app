@@ -9,20 +9,18 @@ jest.mock('@/common/llm', () => ({
 describe('canvas tools', () => {
   beforeEach(() => invoke.mockClear());
 
-  const setup = () => {
+  const setup = (supportVision = true) => {
     const canvas = {
-      getState: jest
-        .fn()
-        .mockResolvedValue({
-          revision: 1,
-          nodes: [
-            {
-              id: 'image-1',
-              type: 'imageNode',
-              data: { url: 'https://img.example/bear.png' },
-            },
-          ],
-        }),
+      getState: jest.fn().mockResolvedValue({
+        revision: 1,
+        nodes: [
+          {
+            id: 'image-1',
+            type: 'imageNode',
+            data: { url: 'https://img.example/bear.png' },
+          },
+        ],
+      }),
       applyOps: jest.fn().mockResolvedValue({ success: true, revision: 2 }),
       arrange: jest.fn().mockResolvedValue({ success: true, revision: 3 }),
       deleteNodes: jest.fn().mockResolvedValue({ success: true, revision: 4 }),
@@ -32,11 +30,12 @@ describe('canvas tools', () => {
         .fn()
         .mockResolvedValue('https://img.example/frame.jpg'),
     };
-    const tools = createCanvasTools({} as any, canvas as any, images as any, {
-      canvasId: 'canvas-1',
-      runId: 'run-1',
-      revision: 1,
-    });
+    const tools = createCanvasTools(
+      { params: JSON.stringify({ supportVision }) } as any,
+      canvas as any,
+      images as any,
+      { canvasId: 'canvas-1', runId: 'run-1', revision: 1 },
+    );
     return { canvas, images, tools };
   };
 
@@ -78,6 +77,18 @@ describe('canvas tools', () => {
       ['old'],
       1,
     );
+  });
+
+  it('omits image and video inspection tools for text-only models', () => {
+    const { tools } = setup(false);
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      'canvas_get_state',
+      'canvas_apply_ops',
+      'canvas_arrange',
+      'canvas_delete',
+      'canvas_capture_frame',
+    ]);
   });
 
   it('inspects canvas images and explicitly limits video analysis to a frame', async () => {

@@ -5,7 +5,7 @@ import { ChunkStatus, StreamEvent } from '@/common/utils/ai-stream-utils';
 import { SSE_EVENT, SSE_ROLE } from '@/common/utils/stream-constants';
 
 import { Injectable } from '@nestjs/common';
-import { ContentBlock } from 'langchain';
+import { ContentBlock } from '@/common/llm/pi/messages';
 import { StreamDto } from './dto/stream.dto';
 import { ChatDto } from './dto/chat.dto';
 import { textScenePrompt } from '@/common/llm/prompts/text-scene';

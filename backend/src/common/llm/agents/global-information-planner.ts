@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 import {
   CharacterInEventSchema,
@@ -105,7 +105,7 @@ const MergeToNovelSchema = z.object({
 // ── Agent ──
 
 export class GlobalInformationPlanner {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /**
    * 将同一 Event 下多个 Scene 中的角色进行跨场景融合，

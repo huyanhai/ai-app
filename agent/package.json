@@ -1,17 +1,20 @@
 {
   "name": "video-canvas-agent-runtime",
   "private": true,
-  "description": "画布 Agent 的独立 Pi 运行时：平台能力通过 Go 桥调用，联网通过独立 MCP 子进程执行",
+  "description": "嵌入后端的画布 Agent Pi 运行时",
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/durable.d.ts",
+      "default": "./dist/durable.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint",
-    "dev": "node --disable-warning=ExperimentalWarning src/dev.ts",
-    "serve": "node --disable-warning=ExperimentalWarning src/serve.ts",
-    "start": "node dist/serve.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\""
   },
   "dependencies": {

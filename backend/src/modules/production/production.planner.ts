@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { HumanMessage, SystemMessage } from 'langchain';
+import { HumanMessage, SystemMessage } from '@/common/llm/pi/messages';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createChatModel } from '@/common/llm';
@@ -9,9 +9,14 @@ import { STORYBOARD_LAYOUT_RULE } from '@/common/llm/prompts/storyboard-image';
 import { prepareProductionAttachments } from './production.attachments';
 import { FileUploadDto } from '@/modules/ai/dto/stream.dto';
 import { extractTextFromContent } from '@/common/utils/message-utils';
+import { z } from 'zod';
 import {
   ProductionCharactersSchema,
   ProductionComedyStoryReviewSchema,
+  ProductionComedyModeSchema,
+  ProductionComedyReviewSchema,
+  ProductionComedyPerformanceSchema,
+  ProductionComedyPerformanceStorySchema,
   ProductionImagePromptsSchema,
   ProductionPlan,
   ProductionPlanSchema,
@@ -22,9 +27,132 @@ import {
   ProductionStoryReviewSchema,
   ProductionStoryboardSchema,
   ProductionVideoPromptsSchema,
+  type ProductionComedyMode,
 } from './production.types';
 
+const strictTonePattern = /明确严肃|保持严肃|悲剧基调|严肃题材|(?:不要|不需要|无需|禁止|不是|没有|不)(?:任何|刻意|加入|添加)?(?:搞笑|喜剧|幽默|笑点)/;
+const comedyIntentPattern = /搞笑|喜剧|幽默|滑稽|逗趣|沙雕|无厘头|冷笑话|笑点|comedy|funny|humou?r|slapstick|倒霉熊|两只虫子|爆笑虫子/i;
+const silentComedyPattern = /无对白|没有对白|不要对白|不需要对白|不用对白|无声|不说话|肢体喜剧|动作喜剧|夸张表情|夸张动作|倒霉熊|两只虫子|爆笑虫子|silent comedy|slapstick/i;
+const dialogueComedyPattern = /(?:不要|不需要|不要求|不强制)(?:无对白|无声)|保留对白|(?<!不)需要对白|对白喜剧|(?<!没)有对白/i;
+
+export function inferProductionComedyMode(source: string): ProductionComedyMode {
+  if (strictTonePattern.test(source)) return 'none';
+  if (!comedyIntentPattern.test(source)) return 'none';
+  if (dialogueComedyPattern.test(source)) return 'general';
+  return silentComedyPattern.test(source) ? 'silent-physical' : 'general';
+}
+
+const comedyModeFrom = (source: string, fallback: ProductionComedyMode = 'none') => {
+  if (strictTonePattern.test(source)) return 'none';
+  const marked = source.match(/\"comedyMode\"\s*:\s*\"(none|general|silent-physical)\"/);
+  if (marked) return marked[1] as ProductionComedyMode;
+  const detected = inferProductionComedyMode(source);
+  return detected === 'none' ? fallback : detected;
+};
+
+const comedyPerformanceFrom = (source: string) => {
+  try {
+    const parsed = JSON.parse(source);
+    return parsed?.comedyPerformance ?? parsed?.approvedStory?.comedyPerformance;
+  } catch {
+    return undefined;
+  }
+};
+
+const comedyPerformanceGuidance = (mode: Exclude<ProductionComedyMode, 'none'>) =>
+  `喜剧表演模式：${mode}。保留用户指定的角色、设定、冲突和结局，只借鉴喜剧机制，不复用任何参考作品的角色、造型、场景或剧情。
+创作 comedyPerformance：characterDrivers 说明角色目标、喜剧性格、常用策略和由性格导致的选择；rule 说明观众能理解的原创情境规则；beats 按目标时长编排可表演的喜剧节拍，每项写 setup、choice、payoff、reaction、change 和 rhythm。动作前留出观众形成预期的空间，兑现后安排有性格差异的反应或停顿；重复机制必须带来新信息、策略或结果变化。不要用结构字段替代正文，不要只堆反转、碰撞或夸张形容词；按时长安排足够连续且有变化的笑点，不设固定笑点或反转配额。
+故事正文必须逐个演出关键笑点中的选择、具体身体动作、表情变化与反应停顿；不能用“越急越乱、表情夸张、手忙脚乱、滑稽”等概括替代表演。先让观众看见一条可理解的规则或错误预期，再让角色主动换办法；避免用新冒出的松地板、支架故障等无关事故填满笑点。温暖收尾可以保留，但不要将看结果、微笑、接受结果重复铺成长段。${mode === 'silent-physical' ? '全片无对白，不用旁白、字幕或解释性文字；目标、因果、笑点和结果必须通过可见行动、表情、声音效果和反应读懂。' : '尊重用户对白要求；笑点可以来自角色目标、误解、反差、语言节奏和表演，不强制无对白。'}`;
+
 type ProductionChunk = (data: unknown) => void;
+const isStructuredOutputError = (error: unknown) =>
+  error instanceof z.ZodError || error instanceof SyntaxError ||
+  (error instanceof Error && error.message === '模型未返回有效的结构化 JSON');
+
+export type ProductionPlannerContext = {
+  comedyMode?: ProductionComedyMode;
+  workflow?: 'classical-poetry-live-action' | 'animated-visual-comedy';
+  comedyPerformance?: unknown;
+};
+
+const productionComedyMode = (
+  source: string,
+  context: ProductionPlannerContext = {},
+  structuredMode?: ProductionComedyMode,
+): ProductionComedyMode => {
+  if (context.comedyMode !== undefined) return context.comedyMode;
+  if (structuredMode) return structuredMode;
+  if (strictTonePattern.test(source)) return 'none';
+  if (
+    context.workflow === 'animated-visual-comedy' ||
+    source.includes('animated-visual-comedy') ||
+    source.includes('动漫视觉喜剧')
+  )
+    return 'silent-physical';
+  return comedyModeFrom(source);
+};
+
+const isLegacyComedyWorkflow = (
+  source: string,
+  context: ProductionPlannerContext = {},
+) =>
+  context.workflow === 'animated-visual-comedy' ||
+  source.includes('animated-visual-comedy') ||
+  source.includes('动漫视觉喜剧');
+
+const comedyReviewIssues = (
+  checks: Array<{
+    target: string;
+    category: string;
+    passed: boolean;
+    evidence: string;
+    problem: string;
+  }>,
+) =>
+  checks.filter((check) => !check.passed).map((check) => ({
+    severity: 'blocking' as const,
+    category:
+      check.category === 'agency'
+        ? ('character' as const)
+        : check.category === 'continuity'
+          ? ('continuity' as const)
+        : check.category === 'variety' || check.category === 'pacing'
+          ? ('adaptation' as const)
+          : ('causality' as const),
+    evidence: check.evidence,
+    problem: check.problem || `${check.target} 的喜剧表达需要优化`,
+    suggestion: '根据该节拍的证据局部修订，再自动复审',
+  }));
+
+const silentDialogueIssue = (value: unknown) => {
+  const source = typeof value === 'string' ? value : '';
+  const body = source.replace(
+    /(?:对白|旁白|字幕)\s*[:：]\s*(?:无|没有|不使用|不需要)(?=$|[。；，\s])/g,
+    '',
+  );
+  const match = /(?:对白|旁白|字幕)\s*[:：“「"]|(?:说道|大喊道?|喊道|低语|说)\s*[:：]?\s*[“「"]/.exec(body);
+  return match
+    ? {
+        severity: 'blocking' as const,
+        category: 'adaptation' as const,
+        evidence: match[0],
+        problem: '无声喜剧的正文依赖对白、旁白或字幕表达',
+        suggestion: '把信息改为可见动作、表情、道具或反应，不增加解释性文字',
+      }
+    : undefined;
+};
+
+const silentScriptDialogueIssue = (script: Record<string, unknown>) => {
+  const scenes = Array.isArray(script.scenes) ? script.scenes : [];
+  for (const scene of scenes) {
+    if (typeof scene === 'object' && scene !== null) {
+      const record = scene as Record<string, unknown>;
+      const issue = silentDialogueIssue(record.script);
+      if (issue) return { ...issue, evidence: `${record.id ?? '场景'}：${issue.evidence}` };
+    }
+  }
+  return silentDialogueIssue(script.story);
+};
 
 const matchByIdOrOrder = <T extends { id: string }>(
   items: T[],
@@ -68,6 +196,40 @@ export class ProductionPlanner {
           ? { reasoning_effort: 'none' }
           : undefined,
     });
+  }
+
+  private async structuredStage<T>(
+    model: Awaited<ReturnType<ProductionPlanner['model']>>,
+    schema: z.ZodType<T>,
+    messages: (SystemMessage | HumanMessage)[],
+    name: string,
+    onChunk?: ProductionChunk,
+  ): Promise<T> {
+    try {
+      const runnable = model.withStructuredOutput(schema, {
+        name,
+        method: 'functionCalling',
+      });
+      if (!onChunk) return schema.parse(await runnable.invoke(messages));
+      let result: unknown;
+      for await (const chunk of runnable.stream(messages)) {
+        result = chunk;
+        onChunk(chunk);
+      }
+      return schema.parse(result);
+    } catch (error) {
+      if (!isStructuredOutputError(error)) throw error;
+      const repaired = await model.invoke([
+        ...messages,
+        new HumanMessage(`上次结构化结果不完整。请只输出一个完整 JSON 对象，不要 Markdown，不要调用工具，严格遵循：${JSON.stringify(z.toJSONSchema(schema))}\n校验错误：${error.message}`),
+      ]);
+      const content = extractTextFromContent(repaired.content);
+      const result = schema.parse(JSON.parse(content.slice(
+        content.indexOf('{'), content.lastIndexOf('}') + 1,
+      )));
+      onChunk?.(result);
+      return result;
+    }
   }
 
   private creativeGuidance(...skills: string[]) {
@@ -237,6 +399,7 @@ export class ProductionPlanner {
       [
         new SystemMessage(`你是导演 Agent 的需求澄清助手。判断影视创作需求是否足以生成完整剧本。
 只询问会实质改变主角、故事冲突、结局、改编边界、目标时长或视觉形式的关键缺项，最多 3 个问题，不重复已知信息。
+识别 comedyMode：明确喜剧意图为 general；喜剧意图同时要求无对白、肢体表演、夸张动作，或明确引用无声肢体喜剧风格时为 silent-physical；没有喜剧意图时为 none。明确要求严肃/悲剧或不要笑点时优先为 none。单独的“动画”或“无对白”不能触发喜剧模式。参考作品只用于抽象风格，不复用角色、造型、场景或剧情。
 信息足够时 status=ready 且 questions=[]；信息不足时 status=questions，brief 汇总已知需求，questions 给出最关键的问题。
 用户明确表示“帮我补充”“由你决定”“不知道”或授权 Agent 创作时，必须根据已知偏好合理补齐缺失设定，status=ready 且 questions=[]，不得继续追问。
 附件剧本是用户提供的原始创作材料，必须读取并纳入需求分析；参考图片必须实际观察其画风、色彩和造型特征，不得声称未收到图片。
@@ -271,9 +434,13 @@ brief 使用易读的 Markdown 格式：按“用户明确要求”“Agent 创�
         result = chunk.data.output;
       }
     }
-    return ProductionRequirementsSchema.parse(
+    const requirements = ProductionRequirementsSchema.parse(
       rawArguments ? JSON.parse(rawArguments) : result,
     );
+    return {
+      ...requirements,
+      comedyMode: requirements.comedyMode ?? inferProductionComedyMode(text),
+    };
   }
 
   private partialJsonString(source: string, key: string) {
@@ -305,13 +472,18 @@ brief 使用易读的 Markdown 格式：按“用户明确要求”“Agent 创�
     }
   }
 
-  async story(input: string, modelId?: string, onChunk?: ProductionChunk) {
-    const comedyStory =
-      input.includes('animated-visual-comedy') ||
-      input.includes('动漫视觉喜剧');
+  async story(
+    input: string,
+    modelId?: string,
+    onChunk?: ProductionChunk,
+    context: ProductionPlannerContext = {},
+  ) {
+    const comedyStory = isLegacyComedyWorkflow(input, context);
+    const comedyMode = productionComedyMode(input, context);
+    const comedyEnabled = comedyMode !== 'none';
     const model = await this.model(
       modelId,
-      comedyStory
+      comedyEnabled
         ? {
             disableReasoning: true,
             maxTokens: 8000,
@@ -325,6 +497,8 @@ brief 使用易读的 Markdown 格式：按“用户明确要求”“Agent 创�
 sourceBasis 只写原文与用户明确要求的事实；creativeAdditions 列出你新增的人物、事件、动机与关系，不冒充原文或史实。
 storyArc 写清人物眼前目标、阻碍、实际行动、行动造成的结果，以及人物关系或处境的变化。故事正文必须把这些过程演出来，不能只在 storyArc 中声明。
 每个关键结果要由前文行动导致，人物位置、持物和数量保持连续。故事的完整性优先于目标视频时长；不要为了时长删掉必要因果，后续剧本阶段再决定如何演绎。
+${comedyEnabled ? comedyPerformanceGuidance(comedyMode) : ''}
+${comedyStory ? `
 动漫视觉喜剧必须无对白。先在 comedyDesign.candidates 中设计三个机制不同的完整候选，分别记录最强笑点、弱点，并按视觉性、意外度、因果、角色主动性、尾笑点五项各 1-10 分评分；填写 selectedCandidateId 和 selectionReason，再把选中的方案写入其余字段，禁止直接扩写第一个想法。
 每个候选先通过三格无字漫画测试：办法、明确预测、意外结果。第三格只是摔倒、撞墙、被机关击中或事故变大的候选直接淘汰。两次主要反转必须采用不同机制并改变不同层面，禁止重复击中同一角色；单次笑料最多三次清楚碰撞，不能用长连锁代替角色决策。角色的性格缺陷必须直接导致错误选择，结尾要回收开场视觉细节并增加一层意义反转，不能只是重播中段机关。
 comedyDesign.performanceBudget 按故事顺序列出全部表演节拍，每项填写 beat、startState、action、endState、newInformation、seconds；后一节拍 startState 必须承接前一节拍 endState，seconds 总和匹配目标时长。45 秒及以下只保留两次主要反转加一次结尾回敬，不堆第三次反转；重复动作没有新信息就删除。
@@ -332,17 +506,24 @@ comedyDesign.performanceBudget 按故事顺序列出全部表演节拍，每项�
 若当前故事连续出现同一机关击中同一角色、修订意见指出重复动作，或上一轮仍未达到 9 分，必须保留角色和题材但从 candidates 改选不同喜剧机制，整体重写正文；禁止返回旧故事，禁止继续给同一机关补丁。
 根据角色关系选择 single-protagonist 或 rivalry。openingHook 从进行中的冲突开始，不用环境或姿势介绍拖延。reversals 逐项填写 actor、action、origin、setup、spatialLogic、expectationEvidence、expectation、reversal、payoff、stateChange、advantageBefore、advantageAfter；spatialLogic 交代起点、轨迹、落点和身体能力，至少一次 origin=strategy，预期必须有此前画面证据，优势前后必须不同。30 秒及以上至少两次，单纯事故变大不算反转。
 endingCallback 填写 apparentVictory、reusedSetup、plantedEarly、winnerAction、characterControl、spatialSetup、scaleConsistency、finalOutcome：关键规则必须在前三分之一提前展示，最终胜利由获胜者此前行动促成；characterControl 写清角色如何主动控制结果，spatialSetup 写清为何能到达落点，scaleConsistency 写清尺寸、重量和搬运方式。禁止无准备的“正好、精准、碰巧”接住，禁止让角色用嘴或单手拿走远超身体能力的重物。结尾回敬不计入前述反转数量。压缩重复转圈、扑空、摔倒和得意反应，确保目标时长能演完。
+` : ''}
 遵守用户的题材、画幅、视觉风格和改编边界。古诗词改编保留核心意象与情绪，让诗意由生活事件自然产生，不强加重大灾难或作者生平。所有文本使用用户输入语言。`),
+      new SystemMessage(`本次 comedyMode=${comedyMode}。${context.workflow ? `本次 workflow=${context.workflow}。` : ''}保持 comedyMode 与题材 workflow 独立；仅 comedyMode 非 none 时返回 comedyPerformance。`),
       new SystemMessage(
         `${this.guidanceFor(input, 'short-drama-develop')}\n\n${this.storyMethods(input)}`,
       ),
       new HumanMessage(input),
     ];
-    if (comedyStory) {
+    const storySchema = comedyEnabled && !comedyStory
+      ? ProductionComedyPerformanceStorySchema
+      : ProductionStorySchema;
+    if (comedyEnabled) {
       const stream = await model.stream([
         ...messages,
         new HumanMessage(
-          '只输出一个完整 JSON 对象，不要 Markdown 或解释。顶层必须包含 title、synopsis、story、sourceBasis、creativeAdditions、storyArc、visualStyle、ratio、targetDuration、comedyDesign；所有字段严格遵循前述结构，不能省略 candidates、performanceBudget、openingHook、reversals 或 endingCallback。',
+          comedyStory
+            ? '只输出一个完整 JSON 对象，不要 Markdown 或解释。顶层必须包含 title、synopsis、story、sourceBasis、creativeAdditions、storyArc、visualStyle、ratio、targetDuration、comedyMode、comedyPerformance、comedyDesign；所有字段严格遵循前述结构，不能省略 comedyPerformance、candidates、performanceBudget、openingHook、reversals 或 endingCallback。'
+            : `只输出一个完整 JSON 对象，不要 Markdown 或解释；不能省略 comedyPerformance，遵守以下结构：${JSON.stringify(z.toJSONSchema(storySchema))}`,
         ),
       ]);
       let rawText = '';
@@ -360,7 +541,7 @@ endingCallback 填写 apparentVictory、reusedSetup、plantedEarly、winnerActio
           const start = source.indexOf('{');
           const end = source.lastIndexOf('}');
           if (start < 0 || end < start) throw new Error('missing JSON object');
-          return ProductionStorySchema.safeParse(
+          return storySchema.safeParse(
             JSON.parse(source.slice(start, end + 1)),
           );
         } catch {
@@ -377,8 +558,8 @@ endingCallback 填写 apparentVictory、reusedSetup、plantedEarly、winnerActio
         const repaired = await model.invoke([
           ...messages,
           new HumanMessage(`上一次故事 JSON 未通过结构校验。请只输出修正后的完整 JSON 对象，不要 Markdown 或解释。
-保留已经正确的创作内容；根据故事正文补齐缺失字段并修正类型，不得省略 storyArc、三个 candidates 或 comedyDesign 的其他必填字段。
-sourceBasis 和 creativeAdditions 必须是字符串数组；候选 mode 只能是 single-protagonist 或 rivalry；五项 scores 必须是 1-10 的数字。
+保留已经正确的创作内容；根据故事正文补齐缺失字段并修正类型，不得省略 storyArc、comedyPerformance。${comedyStory ? '三个 candidates 与 comedyDesign 的其他必填字段也必须完整；候选 mode 只能是 single-protagonist 或 rivalry，五项 scores 必须是 1-10 的数字。' : ''}
+sourceBasis 和 creativeAdditions 必须是字符串数组。
 校验错误：${JSON.stringify(parsed.error.issues)}
 原始输出：${rawText}`),
         ]);
@@ -392,13 +573,20 @@ sourceBasis 和 creativeAdditions 必须是字符串数组；候选 mode 只能�
         throw new Error(`故事结构修复后仍未通过校验：${details}`);
       }
       const story = parsed.data;
-      onChunk?.(story);
-      return this.validateComedyStory({
+      const result = {
         ...story,
-        workflow: 'animated-visual-comedy' as const,
-      });
+        ...(context.comedyMode || !comedyStory ? { comedyMode } : {}),
+        workflow: context.workflow ??
+          (comedyStory ? 'animated-visual-comedy' as const : undefined),
+      };
+      if (comedyEnabled && !comedyStory)
+        result.comedyPerformance = ProductionComedyPerformanceSchema.parse(
+          result.comedyPerformance,
+        );
+      onChunk?.(result);
+      return this.validateComedyStory(result);
     }
-    const runnable = model.withStructuredOutput(ProductionStorySchema, {
+    const runnable = model.withStructuredOutput(storySchema, {
       name: 'develop_complete_story',
       method: 'functionCalling',
     });
@@ -431,20 +619,105 @@ sourceBasis 和 creativeAdditions 必须是字符串数组；候选 mode 只能�
       const end = rawText.lastIndexOf('}');
       generated = JSON.parse(rawText.slice(start, end + 1));
     }
-    const story = ProductionStorySchema.parse(generated);
-    return this.validateComedyStory({
+    const story = storySchema.parse(generated);
+    const outputStory = {
       ...story,
-      ...(input.includes('animated-visual-comedy') ||
-      input.includes('动漫视觉喜剧')
-        ? { workflow: 'animated-visual-comedy' as const }
-        : {}),
-    });
+      ...(comedyEnabled || context.comedyMode ? { comedyMode } : {}),
+      workflow: context.workflow,
+    };
+    if (comedyEnabled)
+      outputStory.comedyPerformance = ProductionComedyPerformanceSchema.parse(
+        outputStory.comedyPerformance,
+      );
+    onChunk?.(outputStory);
+    return this.validateComedyStory(outputStory);
   }
 
-  async reviewStory(source: string, story: unknown, modelId?: string) {
-    const comedyReview =
-      source.includes('animated-visual-comedy') ||
-      source.includes('动漫视觉喜剧');
+  private async reviewPerformanceComedyStory(
+    source: string,
+    story: unknown,
+    mode: Exclude<ProductionComedyMode, 'none'>,
+    modelId?: string,
+  ) {
+    const model = await this.model(modelId, {
+      temperature: 0.2,
+      maxTokens: 1800,
+      timeout: 120_000,
+      maxRetries: 1,
+      disableReasoning: true,
+    });
+    const messages = [
+      new SystemMessage(`你是独立故事喜剧审查者，只检查可从输入和故事正文核对的问题，不改写故事。
+模式为 ${mode}。先检查故事是否尊重用户的角色、设定、冲突、结局和改编边界；参考作品只能抽象出喜剧方法，不能复用剧情、角色、场景或桥段。
+通用故事因果、时间顺序、空间位置、持物和身体能力仍须逐项检查。照片、镜像或回放的内容必须与形成时刻的姿势、持物、位置一致，不能把快门之后才发生的动作写进此前拍下的照片；这样的状态矛盾要引用正文并标记 blocking，不能降为审美建议。
+再根据目标时长检查角色目标和性格是否实际导致了喜剧选择，故事是否有足够连续且有变化的喜剧节拍、读得懂的铺垫与兑现、有效反应或停顿、行动造成的局势或认知变化。重复机制必须改变策略、信息、关系或结果，不能只重复撞击和表情；不要使用固定笑点数量或反转数量作为标准。结构字段齐全不能替代正文中实际演出的喜剧。
+每个 check 必须引用故事正文的具体证据。五个类别各返回至少一项：agency（人物选择与目标）、performance（铺垫、动作兑现与反应）、variety（节拍变化及重复机制的变化）、pacing（相对目标时长的节奏和连续性）、continuity（逐项核对关键动作前后的姿势、持物、位置和记录画面的时刻；存在照片时必须直接对照快门时刻与照片内容）。只有明确缺失、因果断裂、动作不可读、用户约束被破坏或节拍重复且无变化等可修复问题标记 passed=false；审美偏好用 suggestion，不假装为客观缺陷。issues 只返回最重要的 5 项。`),
+      new SystemMessage('只以 story.story 正文判断已演出的笑点，不能使用摘要、创作计划或结构说明补上正文缺失的动作和反应。evidence 必须逐字引用正文。按用户要求的喜剧强度和片长检查：不能把普通过渡、看照片或微笑当作新的喜剧兑现，也不能把一条无铺垫的事故连锁当作充分的笑点变化；若主要时长只有整理、一个孤立意外和收尾，缺少可见预期、角色选择和反应变化，应指出具体缺项并标记 failed check，不靠高分或预算数字放行。'),
+      new SystemMessage(
+        mode === 'silent-physical'
+          ? '无声视觉喜剧必须静音可读：不得依赖对白、旁白、字幕或解释性文字；角色目标、动作因果、笑点和结果应能从画面与反应理解。'
+          : '对白喜剧保留用户要求的对白；只检查人物说话目的、回应、节奏和场面变化，不要求无对白。',
+      ),
+      new HumanMessage(JSON.stringify({
+        source,
+        story: typeof story === 'object' && story !== null
+          ? {
+              title: (story as Record<string, unknown>).title,
+              targetDuration: (story as Record<string, unknown>).targetDuration,
+              story: (story as Record<string, unknown>).story,
+            }
+          : story,
+      })),
+    ];
+    const review = await this.structuredStage(
+      model,
+      ProductionComedyReviewSchema,
+      messages,
+      'review_comedy_performance',
+    );
+    return {
+      ...review,
+      issues: [
+        ...review.issues.filter((issue) =>
+          !review.comedyChecks.some((check) =>
+            !check.passed &&
+            (issue.problem === check.problem || issue.evidence === check.evidence),
+          ),
+        ),
+        ...comedyReviewIssues(review.comedyChecks),
+        ...(mode === 'silent-physical'
+          ? [silentDialogueIssue((story as Record<string, unknown>)?.story)].filter(Boolean)
+          : []),
+      ],
+    };
+  }
+
+  async reviewStory(
+    source: string,
+    story: unknown,
+    modelId?: string,
+    context: ProductionPlannerContext = {},
+  ) {
+    const storyRecord =
+      typeof story === 'object' && story !== null
+        ? (story as Record<string, unknown>)
+        : {};
+    const comedyMode = productionComedyMode(
+      source,
+      context,
+      ProductionComedyModeSchema.safeParse(storyRecord.comedyMode).success
+        ? (storyRecord.comedyMode as ProductionComedyMode)
+        : undefined,
+    );
+    const comedyReview = isLegacyComedyWorkflow(source, context) ||
+      storyRecord.workflow === 'animated-visual-comedy';
+    if (comedyMode !== 'none' && !comedyReview)
+      return this.reviewPerformanceComedyStory(
+        source,
+        story,
+        comedyMode,
+        modelId,
+      );
     const model = await this.model(modelId, {
       temperature: 0.2,
       maxTokens: comedyReview ? 1800 : 1200,
@@ -475,17 +748,18 @@ overall 必须与证据一致：全部 comedyChecks 通过、issues 中没有 bl
     const reviewSchema = comedyReview
       ? ProductionComedyStoryReviewSchema
       : ProductionStoryReviewSchema;
-    const result = await model
-      .withStructuredOutput(
-        comedyReview
-          ? ProductionComedyStoryReviewSchema
-          : ProductionStoryReviewSchema,
-        {
+    let result: unknown;
+    try {
+      result = await model
+        .withStructuredOutput(reviewSchema, {
           name: 'review_complete_story',
           method: 'functionCalling',
-        },
-      )
-      .invoke(messages);
+        })
+        .invoke(messages);
+    } catch (error) {
+      if (!comedyReview || !isStructuredOutputError(error))
+        throw error;
+    }
     let parsed = reviewSchema.safeParse(result);
     if (!parsed.success && comedyReview) {
       const fallback = await model.invoke([
@@ -565,7 +839,12 @@ overall 必须与证据一致：全部 comedyChecks 通过、issues 中没有 bl
     return { ...review, issues };
   }
 
-  private async reviewScript(source: string, script: unknown, modelId?: string) {
+  private async reviewScript(
+    source: string,
+    script: unknown,
+    modelId?: string,
+    context: ProductionPlannerContext = {},
+  ) {
     const model = await this.model(modelId, {
       temperature: 0.2,
       maxTokens: 1500,
@@ -573,68 +852,170 @@ overall 必须与证据一致：全部 comedyChecks 通过、issues 中没有 bl
       maxRetries: 1,
       disableReasoning: true,
     });
-    const result = await model
-      .withStructuredOutput(ProductionStoryReviewSchema, {
-        name: 'review_script',
-        method: 'functionCalling',
-      })
-      .invoke([
+    const scriptRecord =
+      typeof script === 'object' && script !== null
+        ? (script as Record<string, unknown>)
+        : {};
+    const comedyMode = productionComedyMode(
+      source,
+      context,
+      ProductionComedyModeSchema.safeParse(scriptRecord.comedyMode).success
+        ? (scriptRecord.comedyMode as ProductionComedyMode)
+        : undefined,
+    );
+    const comedyEnabled = comedyMode !== 'none';
+    if (comedyEnabled && !scriptRecord.comedyPerformance) {
+      return {
+        issues: [
+          {
+            severity: 'blocking' as const,
+            category: 'adaptation' as const,
+            evidence: '剧本未保留喜剧表演设计',
+            problem: '剧本缺少角色驱动、喜剧规则与可演出的铺垫/兑现/反应节拍',
+            suggestion: '依据已确认故事补回喜剧表演设计并在场景正文中演出',
+          },
+        ],
+      };
+    }
+    const reviewSchema = comedyEnabled
+      ? ProductionComedyReviewSchema
+      : ProductionStoryReviewSchema;
+    const result = await this.structuredStage(
+      model,
+      reviewSchema,
+      [
         new SystemMessage(`你是独立剧本审查者。对照原始输入、已确认故事、scriptPlan 和实际场景正文审查，不改写剧本。
 检查关键人物行动、因果和结局是否被保留；每个场景是否实现契约中的目标、冲突、转向和退出状态；相邻节拍是否由上一行动导致，而非只用“然后”连接。
+人物、物件和记录画面应保持时间与状态连续；照片或回放不得包含记录完成后才发生的动作。违反明确动作先后关系时标记 blocking。
 以下问题有正文证据时使用 blocking：必要行动或转折被删除；人物成功主要来自无铺垫巧合；场景只复述梗概而没有可表演行动；同一场重复同一要求或反应且信息、权力、关系、物理状态均未变化；关键对白只解释背景或复述画面，没有说话目的、对方回应或局面变化；无对白项目出现对白、旁白或字幕解释。
 人物语言风格、留白、审美偏好和可选的节奏调整用 suggestion，不为了凑数量编造问题。每个 issue 引用具体场景或台词，至多返回最重要的 5 个。`),
-        new HumanMessage(JSON.stringify({ source, script })),
-      ]);
-    return ProductionStoryReviewSchema.parse(result);
+        ...(comedyEnabled
+          ? [
+              new SystemMessage(`本剧 comedyMode=${comedyMode}。额外审查场景正文是否保留角色目标与性格驱动的选择，是否有适合时长的连续且有变化的喜剧节拍，铺垫和动作兑现是否可读、反应/停顿是否增强笑点，重复机制是否产生新信息或改变局势。每类 agency、performance、variety、pacing、continuity 各提供至少一条带正文证据的 comedyChecks；continuity 必须核对动作先后与状态，照片内容必须与快门时刻匹配。不要求固定笑点/反转数量，不以结构字段代替实际表演，不对单纯审美偏好判 blocking。`),
+              ...(comedyMode === 'silent-physical'
+                ? [
+                    new SystemMessage(
+                      '静音检查：全片不得依靠对白、旁白、字幕或解释性文字；目标、因果、笑点和结果必须能通过画面动作、表情、声音效果与反应理解。',
+                    ),
+                  ]
+                : []),
+            ]
+          : []),
+        new HumanMessage(JSON.stringify({
+          source,
+          script: {
+            title: scriptRecord.title,
+            targetDuration: scriptRecord.targetDuration,
+            story: scriptRecord.story,
+            scriptPlan: scriptRecord.scriptPlan,
+            scenes: scriptRecord.scenes,
+          },
+        })),
+      ],
+      'review_script',
+    );
+    const review = reviewSchema.parse(result);
+    return comedyEnabled
+      ? {
+          ...review,
+          issues: [
+            ...review.issues.filter((issue) =>
+              !(review as z.infer<typeof ProductionComedyReviewSchema>)
+                .comedyChecks.some((check) =>
+                  !check.passed &&
+                  (issue.problem === check.problem || issue.evidence === check.evidence),
+                ),
+            ),
+            ...comedyReviewIssues(
+              (review as z.infer<typeof ProductionComedyReviewSchema>)
+                .comedyChecks,
+            ),
+          ...(comedyMode === 'silent-physical'
+            ? [silentScriptDialogueIssue(scriptRecord)].filter(
+                (issue): issue is NonNullable<typeof issue> => Boolean(issue),
+              )
+            : []),
+          ],
+        }
+      : review;
   }
 
-  async script(idea: string, modelId?: string, onChunk?: ProductionChunk) {
-    const model = await this.model(modelId);
+  async script(
+    idea: string,
+    modelId?: string,
+    onChunk?: ProductionChunk,
+    context: ProductionPlannerContext = {},
+  ) {
+    const comedyMode = productionComedyMode(idea, context);
+    const comedyEnabled = comedyMode !== 'none';
+    const model = await this.model(modelId, comedyEnabled ? {
+      disableReasoning: true,
+      maxTokens: 8000,
+      timeout: 240_000,
+      maxRetries: 0,
+    } : {});
+    const legacyComedy = isLegacyComedyWorkflow(idea, context);
+    const comedyPerformance = context.comedyPerformance ?? comedyPerformanceFrom(idea);
     const guidance = this.guidanceFor(
       idea,
       'short-drama-develop',
       'short-drama-write',
     );
-    const scriptPlan = ProductionScriptPlanSchema.parse(
-      await model
-        .withStructuredOutput(ProductionScriptPlanSchema, {
-          name: 'plan_script',
-          method: 'functionCalling',
-        })
-        .invoke([
+    const scriptPlan = await this.structuredStage(
+      model,
+      ProductionScriptPlanSchema,
+      [
           new SystemMessage(`你是剧本策划 Agent。在写场景正文前，将已确认故事转成可拍摄的创作契约；旧项目只有创意输入时仍可从创意规划。
 entryState 写清人物位置、持物、知识和未结束行动；goal 与 opposition 必须是本集具体追求及有筹码的阻力；payoff 写观众在本集实际得到的结果；exitState 写人物、关系、知识和物件的最终状态。
 beats 按“原因—人物行动—结果—下一压力”排列，每个关键结果由前一行动导致，不能只按时间罗列事件。
 scenes 使用 scene-1、scene-2 的稳定 ID。每场必须有不可替代的 objective、具体 conflict、可见 turn 和能交给下一场的 exitState；合并只重复信息或情绪的场景。
 只规划故事和场景，不写对白、角色参考图或分镜。目标时长不足以容纳必要转折时保留完整因果，由剧本阶段在 adaptationNote 说明。`),
+          new SystemMessage(
+            comedyEnabled
+              ? comedyPerformanceGuidance(comedyMode)
+              : '本次没有喜剧意图，不额外添加喜剧表演约束。',
+          ),
           new SystemMessage(guidance),
           new HumanMessage(idea),
-        ]),
+      ],
+      'plan_script',
     );
     const contractInput = `${idea}\n已确认剧本创作契约：${JSON.stringify(scriptPlan)}`;
     const generate = async (input: string) => {
-      const stream = await model
-        .withStructuredOutput(ProductionScriptSchema, {
-          name: 'write_script',
-          method: 'functionCalling',
-        })
-        .stream([
+      const scriptSchema = comedyEnabled && !legacyComedy
+        ? ProductionScriptSchema.omit({ comedyDesign: true })
+        : ProductionScriptSchema;
+      const result = await this.structuredStage(
+        model,
+        scriptSchema,
+        [
           new SystemMessage(`你是编剧 Agent。严格按照已确认剧本创作契约，将完整故事改编为可拍摄的场景剧本，不设计角色参考图或分镜。
 最终 scenes 必须逐场实现 scriptPlan.scenes，保持相同场景 ID、地点和顺序，不遗漏契约中的因果节拍、人物行动、当集兑现和退出状态。
 每场 script 必须是完整可表演正文，不是场景梗概。用动作、对白和声音呈现心理与叙述；对白必须服务争取、回避、试探、逼迫或关系变化，删除只复述画面和背景的说明。
 targetDuration 填写用户要求的目标总时长（秒）；用户未指定时可省略，后续不得把单场景时长误当成全片时长。
 完整故事已确认时，保留其关键人物、行动、因果和结局，不自行替换故事。目标时长不足以容纳必要转折时，不静默删改故事，在 adaptationNote 中明确说明时长冲突及需要延长或缩小演绎范围；没有冲突时省略该字段。
-动漫视觉喜剧必须无对白，保留已确认故事的 comedyDesign；旧项目没有该字段时，按相同结构补齐视觉钩子、有效反转和结尾回敬。
+${legacyComedy ? '动漫视觉喜剧必须无对白，保留已确认故事的 comedyDesign；旧项目没有该字段时，按相同结构补齐视觉钩子、有效反转和结尾回敬。' : ''}
+${comedyEnabled ? '保留已确认 comedyMode 和 comedyPerformance。将喜剧节拍实际写进可表演的场景动作，保留铺垫、动作兑现、反应/停顿和局势变化，不用结构字段代替正文。无声模式禁止对白、旁白、字幕或解释性文字；对白模式保留用户要求的对白。' : ''}
 所有文本使用用户输入的语言。`),
           new SystemMessage(guidance),
           new HumanMessage(input),
-        ]);
-      let result: unknown;
-      for await (const chunk of stream) {
-        result = chunk;
-        onChunk?.(chunk);
-      }
-      return ProductionScriptSchema.parse(result);
+        ],
+        'write_script',
+        (chunk) => onChunk?.(chunk),
+      );
+      const parsed = scriptSchema.parse(result);
+      const performance = parsed.comedyPerformance ?? comedyPerformance;
+      if (comedyEnabled && performance)
+        ProductionComedyPerformanceSchema.parse(performance);
+      return {
+        ...parsed,
+        workflow: context.workflow ??
+          (legacyComedy ? 'animated-visual-comedy' as const : undefined),
+        ...(comedyEnabled ? { comedyMode } : {}),
+        ...(performance
+          ? { comedyPerformance: performance }
+          : {}),
+      };
     };
     let script = {
       ...(await generate(contractInput)),
@@ -642,15 +1023,14 @@ targetDuration 填写用户要求的目标总时长（秒）；用户未指定�
       scriptAutoRepairCount: 0,
     };
     while (true) {
-      const review = await this.reviewScript(idea, script, modelId);
+      const review = await this.reviewScript(idea, script, modelId, context);
       const blockingIssues = review.issues.filter(
         (issue) => issue.severity === 'blocking',
       );
       if (!blockingIssues.length)
         return this.validateComedyStory({
           ...script,
-          ...(idea.includes('animated-visual-comedy') ||
-          idea.includes('动漫视觉喜剧')
+          ...(legacyComedy
             ? { workflow: 'animated-visual-comedy' as const }
             : {}),
         });

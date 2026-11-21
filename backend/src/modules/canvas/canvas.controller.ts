@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { CanvasService, CanvasSnapshot, GenerationInput } from './canvas.service';
 import { ImageStorageService } from './image-storage.service';
 
@@ -37,6 +37,11 @@ export class CanvasController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.canvas.get(id);
+  }
+
+  @Get(':id/graph')
+  graph(@Param('id') id: string, @Query('after', new DefaultValuePipe(-1), ParseIntPipe) after: number) {
+    return this.canvas.getGraph(id, after);
   }
 
   @Put(':id')

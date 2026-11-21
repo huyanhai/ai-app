@@ -7,6 +7,8 @@ const DOT_RADIUS = 1.2;
 const NOISE_STRENGTH = 180;
 const BAND_WIDTH = 36;
 const CYCLE_DURATION = 2800;
+const START_HOLD = 100;
+const FADE_DURATION = 0.08;
 
 interface IDot {
   x: number;
@@ -76,8 +78,19 @@ const Loading = () => {
 
     const draw = (time: number) => {
       context.clearRect(0, 0, width, height);
-      const progress = ((time - startTime) % CYCLE_DURATION) / CYCLE_DURATION;
+      const cycleTime = (time - startTime) % CYCLE_DURATION;
+      if (cycleTime < START_HOLD) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
+
+      const progress = (cycleTime - START_HOLD) / (CYCLE_DURATION - START_HOLD);
       const radius = progress * maxRadius;
+      const opacity = Math.min(
+        1,
+        progress / FADE_DURATION,
+        (1 - progress) / FADE_DURATION,
+      );
 
       const gradient = context.createLinearGradient(0, 0, width, height);
       gradient.addColorStop(0, "rgba(34, 211, 238, 0.85)");
@@ -96,7 +109,9 @@ const Loading = () => {
         context.moveTo(dot.x + dotRadius, dot.y);
         context.arc(dot.x, dot.y, dotRadius, 0, Math.PI * 2);
       });
+      context.globalAlpha = opacity;
       context.fill();
+      context.globalAlpha = 1;
 
       frame = requestAnimationFrame(draw);
     };

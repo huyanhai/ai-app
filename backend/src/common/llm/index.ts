@@ -1,33 +1,25 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { ModelConfig } from '@prisma/client';
+import { ChatModelOptions, PiChatModel, RuntimeModel } from './pi/model';
 
-export type RuntimeModel = Pick<
-  ModelConfig,
-  'id' | 'provider' | 'modelId' | 'baseURL' | 'apiKey' | 'params'
->;
+export type { ChatModelOptions, RuntimeModel } from './pi/model';
+export { PiChatModel } from './pi/model';
+export {
+  AIMessage,
+  BaseMessage,
+  ContentBlock,
+  HumanMessage,
+  MessageContent,
+  MessageInput,
+  SystemMessage,
+} from './pi/messages';
+export { AnySubAgent, createShellTool, tool } from './pi/tools';
+export {
+  createAgent,
+  createDeepAgent,
+  DeepAgent,
+  PiAgentRunner,
+} from './pi/agent';
 
 export const createChatModel = (
   model: RuntimeModel,
-  options: {
-    temperature?: number;
-    maxTokens?: number;
-    streaming?: boolean;
-    timeout?: number;
-    maxRetries?: number;
-    modelKwargs?: Record<string, unknown>;
-  } = {},
-) => {
-  const params = JSON.parse(model.params || '{}');
-  return new ChatOpenAI({
-    model: model.modelId,
-    apiKey: model.apiKey,
-    useResponsesApi: params.api === 'responses',
-    temperature: options.temperature,
-    maxTokens: options.maxTokens,
-    streaming: options.streaming,
-    timeout: options.timeout,
-    maxRetries: options.maxRetries,
-    modelKwargs: options.modelKwargs,
-    configuration: { baseURL: model.baseURL },
-  });
-};
+  options: ChatModelOptions = {},
+) => new PiChatModel(model, options);

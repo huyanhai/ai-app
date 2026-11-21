@@ -464,7 +464,7 @@ const Editor = (
               .getAllTextNodes()
               .some((node) => node.getTextContent().trim() !== "");
             const hasImage = $dfs().some(({ node }) => $isImageNode(node) || $isInlineTokenNode(node));
-            const text = root.getTextContent();
+            const text = serializeToken ? $serializeText(serializeToken) : root.getTextContent();
             const selection = $getSelection();
             let referenceQuery: string | null = null;
             if ($isRangeSelection(selection) && selection.isCollapsed()) {

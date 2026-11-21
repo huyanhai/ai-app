@@ -1,9 +1,17 @@
 import { z } from 'zod';
 
+export const ProductionComedyModeSchema = z.enum([
+  'none',
+  'general',
+  'silent-physical',
+]);
+export type ProductionComedyMode = z.infer<typeof ProductionComedyModeSchema>;
+
 export const ProductionRequirementsSchema = z.object({
   status: z.enum(['ready', 'questions']),
   brief: z.string(),
   questions: z.array(z.string()).max(3),
+  comedyMode: ProductionComedyModeSchema.optional(),
 });
 
 export const ProductionStoryReviewSchema = z.object({
@@ -19,7 +27,7 @@ export const ProductionStoryReviewSchema = z.object({
   }).optional(),
   comedyChecks: z.array(z.object({
     target: z.string().min(1),
-    category: z.enum(['hook', 'expectation', 'agency', 'plant', 'callback', 'physics', 'pacing']).catch('expectation'),
+    category: z.enum(['hook', 'expectation', 'agency', 'plant', 'callback', 'physics', 'pacing', 'performance', 'variety', 'continuity']).catch('expectation'),
     passed: z.boolean(),
     evidence: z.string().min(1),
     problem: z.string(),
@@ -36,6 +44,46 @@ export const ProductionStoryReviewSchema = z.object({
 export const ProductionComedyStoryReviewSchema = ProductionStoryReviewSchema.extend({
   comedyScore: ProductionStoryReviewSchema.shape.comedyScore.unwrap(),
   comedyChecks: ProductionStoryReviewSchema.shape.comedyChecks.unwrap(),
+});
+
+export const ProductionComedyPerformanceSchema = z.object({
+  characterDrivers: z.array(z.object({
+    character: z.string().min(1),
+    goal: z.string().min(1),
+    comicTrait: z.string().min(1),
+    strategy: z.string().min(1),
+    choicePattern: z.string().min(1),
+  })).min(1).max(8),
+  rule: z.string().min(1),
+  beats: z.array(z.object({
+    beat: z.string().min(1),
+    setup: z.string().min(1),
+    choice: z.string().min(1),
+    payoff: z.string().min(1),
+    reaction: z.string().min(1),
+    change: z.string().min(1),
+    rhythm: z.string().min(1),
+    seconds: z.number().min(1).max(30).optional(),
+  })).min(1).max(12),
+});
+
+export const ProductionComedyReviewSchema = ProductionStoryReviewSchema.extend({
+  comedyChecks: z.array(z.object({
+    target: z.string().min(1),
+    category: z.enum(['agency', 'performance', 'variety', 'pacing', 'continuity']),
+    passed: z.boolean(),
+    evidence: z.string().min(1),
+    problem: z.string(),
+  })).min(5),
+}).superRefine((review, context) => {
+  for (const category of ['agency', 'performance', 'variety', 'pacing', 'continuity'] as const) {
+    if (!review.comedyChecks.some((check) => check.category === category))
+      context.addIssue({
+        code: 'custom',
+        message: `缺少 ${category} 喜剧审查`,
+        path: ['comedyChecks'],
+      });
+  }
 });
 
 export const ProductionComedyDesignSchema = z.object({
@@ -106,6 +154,7 @@ export const ProductionComedyRoleSchema = z.enum([
 
 export const ProductionStorySchema = z.object({
   workflow: z.enum(['classical-poetry-live-action', 'animated-visual-comedy']).optional(),
+  comedyMode: ProductionComedyModeSchema.optional(),
   targetDuration: z.number().min(5).max(600).optional(),
   title: z.string().min(1),
   synopsis: z.string().min(1),
@@ -120,8 +169,16 @@ export const ProductionStorySchema = z.object({
     change: z.string().min(1),
   }),
   comedyDesign: ProductionComedyDesignSchema.optional(),
+  comedyPerformance: ProductionComedyPerformanceSchema.optional(),
   visualStyle: z.string().min(1),
   ratio: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4']),
+});
+
+export const ProductionComedyPerformanceStorySchema = ProductionStorySchema.omit({
+  comedyDesign: true,
+}).extend({
+  comedyMode: z.enum(['general', 'silent-physical']).optional(),
+  comedyPerformance: ProductionComedyPerformanceSchema,
 });
 
 export const ProductionScriptPlanSchema = z.object({
@@ -149,6 +206,7 @@ export const ProductionScriptPlanSchema = z.object({
 
 export const ProductionScriptSchema = z.object({
   workflow: z.enum(['classical-poetry-live-action', 'animated-visual-comedy']).optional(),
+  comedyMode: ProductionComedyModeSchema.optional(),
   targetDuration: z.number().min(5).max(600).optional(),
   title: z.string(),
   synopsis: z.string(),
@@ -158,6 +216,7 @@ export const ProductionScriptSchema = z.object({
   creativeAdditions: ProductionStorySchema.shape.creativeAdditions.optional(),
   storyArc: ProductionStorySchema.shape.storyArc.optional(),
   comedyDesign: ProductionComedyDesignSchema.optional(),
+  comedyPerformance: ProductionComedyPerformanceSchema.optional(),
   storyReview: ProductionStoryReviewSchema.optional(),
   scriptPlan: ProductionScriptPlanSchema.optional(),
   scriptAutoRepairCount: z.number().int().min(0).max(3).optional(),

@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { SceneSchema, type Scene, type Event, formatEvent, formatScene } from '../models';
 
 // ============================================================
@@ -53,7 +53,7 @@ const HUMAN_PROMPT = `<EVENT_DESCRIPTION_START>
 // ── Agent ──
 
 export class SceneExtractor {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   async getNextScene(
     relevantChunks: string[],

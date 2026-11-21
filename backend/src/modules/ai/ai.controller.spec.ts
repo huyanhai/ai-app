@@ -14,6 +14,14 @@ describe('AiController', () => {
           provide: require('../models/models.service').ModelsService,
           useValue: {},
         },
+        {
+          provide: require('../canvas/agent-canvas.service').AgentCanvasService,
+          useValue: {},
+        },
+        {
+          provide: require('../canvas/image-storage.service').ImageStorageService,
+          useValue: {},
+        },
       ],
     }).compile();
 

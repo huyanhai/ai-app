@@ -263,6 +263,14 @@ export function buildTimeline(
   state: AgentSessionState,
   sentContexts: Readonly<Record<string, AdminPageContext>> = {},
 ): TimelineItem[] {
+  return withTimelineStream(buildTimelineBase(state, sentContexts), state.stream);
+}
+
+/** 持久化事件不变时复用历史条目，流式文字只更新尾部。 */
+export function buildTimelineBase(
+  state: AgentSessionState,
+  sentContexts: Readonly<Record<string, AdminPageContext>> = {},
+) {
   const items: (TimelineItem | RawTool)[] = [];
   const toolAt = new Map<string, number>();
   const seenStatus = new Set<string>();
@@ -513,16 +521,7 @@ export function buildTimeline(
   }
 
   const out = groupTools(items, summaries);
-  if (state.stream.text || state.stream.thinking) {
-    out.push({
-      type: "assistant",
-      // 和落库后的那条消息同一个 key：结束时是同一个元素，不重建、不重播入场动画
-      key: assistantKey(state.stream.runId ?? "", doneCount.get(state.stream.runId ?? "") ?? 0),
-      text: state.stream.text,
-      thinking: state.stream.thinking,
-      streaming: true,
-    });
-  }
+  const streamAt = out.length;
   // 还排着的插话放在最后。它的那一轮已经结束又没收到任何交代（事件丢了）：不能一直排队，按没读到处理
   for (const [id, p] of pending) {
     const live: AgentRunLive | undefined = state.runs[p.runId];
@@ -535,7 +534,23 @@ export function buildTimeline(
     }
   }
   for (const m of missed) m.item.resendable = m.after >= lastUserSeq;
-  return out;
+  return { items: out, streamAt, doneCount };
+}
+
+export function withTimelineStream(
+  base: ReturnType<typeof buildTimelineBase>,
+  stream: AgentSessionState["stream"],
+): TimelineItem[] {
+  if (!stream.text && !stream.thinking) return base.items;
+  const item: TimelineItem = {
+    type: "assistant",
+    // 和落库后的消息共用 key，结束时保留原来的元素和展开状态。
+    key: assistantKey(stream.runId ?? "", base.doneCount.get(stream.runId ?? "") ?? 0),
+    text: stream.text,
+    thinking: stream.thinking,
+    streaming: true,
+  };
+  return [...base.items.slice(0, base.streamAt), item, ...base.items.slice(base.streamAt)];
 }
 
 /** 记下 canvas_apply_ops 报告的新建、修改节点；本轮新建过的节点再被修改仍只算新建 */

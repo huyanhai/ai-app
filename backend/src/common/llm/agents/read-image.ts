@@ -1,6 +1,6 @@
-import { createAgent } from 'langchain';
-import { AnySubAgent } from 'deepagents';
 import { createChatModel, RuntimeModel } from '..';
+import { createAgent } from '../pi/agent';
+import { AnySubAgent } from '../pi/tools';
 
 export const createReadImageAgent = (
   runtimeModel: RuntimeModel,

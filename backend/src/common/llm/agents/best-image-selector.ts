@@ -1,5 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai';
-import { SystemMessage, HumanMessage, BaseMessage } from '@langchain/core/messages';
+import { PiChatModel } from '../pi/model';
+import { SystemMessage, HumanMessage, BaseMessage } from '../pi/messages';
 import { z } from 'zod';
 
 // ============================================================
@@ -47,7 +47,7 @@ const BestImageSchema = z.object({
 // ── Agent ──
 
 export class BestImageSelector {
-  constructor(private model: ChatOpenAI) {}
+  constructor(private model: PiChatModel) {}
 
   /** 从候选图中选最佳一张，返回其路径。无候选图时抛异常。 */
   async select(

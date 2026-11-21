@@ -52,12 +52,14 @@ export class GenerationService {
       yield { type: SSE_EVENT.MSG_END };
       return;
     }
-    if (job.status === 'running') throw new ConflictException('任务正在生成中');
+    if (job.status !== 'pending' && job.status !== 'failed') throw new ConflictException('任务正在生成中');
 
-    await this.prisma.generationJob.update({
-      where: { id },
-      data: { status: 'running', error: null, urls: '[]' },
+    const claimedAt = new Date(Math.max(Date.now(), job.updatedAt.getTime() + 1));
+    const claimed = await this.prisma.generationJob.updateMany({
+      where: { id, status: job.status, updatedAt: job.updatedAt },
+      data: { status: 'running', error: null, urls: '[]', updatedAt: claimedAt },
     });
+    if (claimed.count !== 1) throw new ConflictException('任务已被其他请求领取，请刷新查看进度');
     const { referenceUrls: storedReferenceUrls, ...config } = JSON.parse(job.config) as StreamDto['config'] & {
       referenceUrls?: string[];
     };
@@ -112,6 +114,8 @@ export class GenerationService {
           status: !error && urls.length ? 'succeeded' : 'failed',
           error: !error && urls.length ? null : error || '生成未完成，请重试',
           urls: JSON.stringify(urls),
+          // Keep the claim version distinct even when a failed attempt completes in the same millisecond.
+          updatedAt: new Date(Math.max(Date.now(), claimedAt.getTime() + 1)),
         },
       });
     }

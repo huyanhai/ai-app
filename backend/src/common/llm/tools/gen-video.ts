@@ -1,4 +1,5 @@
-import { ContentBlock, tool } from 'langchain';
+import { ContentBlock } from '../pi/messages';
+import { tool } from '../pi/tools';
 import * as z from 'zod';
 import { StreamDto } from '../../../modules/pipeline/dto/stream.dto';
 import { RuntimeModel } from '..';

@@ -1,6 +1,81 @@
 import { CanvasService } from './canvas.service';
 
 describe('CanvasService', () => {
+  it('polls revisions without loading history or unchanged graphs', async () => {
+    const findUnique = jest.fn()
+      .mockResolvedValueOnce({ revision: 8 })
+      .mockResolvedValueOnce({ revision: 9 })
+      .mockResolvedValueOnce({ revision: 9, nodes: '[{"id":"new"}]', edges: '[]' });
+    const service = new CanvasService({ canvasState: { findUnique } } as any);
+    await expect(service.getGraph('canvas-1', 8)).resolves.toBeNull();
+    expect(findUnique).toHaveBeenCalledTimes(1);
+    await expect(service.getGraph('canvas-1', 8)).resolves.toEqual({
+      revision: 9, nodes: [{ id: 'new' }], edges: [],
+    });
+    expect(findUnique.mock.calls.map(([query]) => query.select)).toEqual([
+      { revision: true }, { revision: true }, { nodes: true, edges: true, revision: true },
+    ]);
+    await expect(service.getGraph('canvas-1', NaN)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('preserves history on graph-only saves and applies bounded append, undo and redo updates', async () => {
+    const snapshot = (id: string) => ({ nodes: [{ id }], edges: [] });
+    const state = {
+      id: 'canvas-1', revision: 4,
+      nodes: '[]', edges: '[]',
+      past: JSON.stringify(Array.from({ length: 50 }, (_, index) => snapshot(String(index)))),
+      future: '[]',
+    };
+    const updateMany = jest.fn(async ({ where, data }) => {
+      if (state.revision !== where.revision) return { count: 0 };
+      Object.assign(state, { ...data, revision: state.revision + 1 });
+      return { count: 1 };
+    });
+    const prisma = { canvasState: { findUnique: jest.fn(async () => ({ ...state })), updateMany } };
+    const service = new CanvasService(prisma as any);
+    const originalPast = state.past;
+    await service.save(state.id, { nodes: [{ id: 'current' }], edges: [], revision: 4 });
+    expect(state.past).toBe(originalPast);
+    expect(prisma.canvasState.findUnique).not.toHaveBeenCalled();
+
+    await service.save(state.id, {
+      nodes: [{ id: 'new' }], edges: [], revision: 5,
+      history: {
+        past: { offset: 1, keep: 49, append: [snapshot('current')] },
+        future: { offset: 0, keep: 0, append: [] },
+      },
+    });
+    expect(JSON.parse(state.past).map((entry) => entry.nodes[0].id)).toEqual([
+      ...Array.from({ length: 49 }, (_, index) => String(index + 1)), 'current',
+    ]);
+    await service.save(state.id, {
+      ...snapshot('current'), revision: 6,
+      history: {
+        past: { offset: 0, keep: 49, append: [] },
+        future: { offset: 0, keep: 0, append: [snapshot('new')] },
+      },
+    });
+    expect(JSON.parse(state.past)).toHaveLength(49);
+    expect(JSON.parse(state.future)).toEqual([snapshot('new')]);
+    await service.save(state.id, {
+      ...snapshot('new'), revision: 7,
+      history: {
+        past: { offset: 0, keep: 49, append: [snapshot('current')] },
+        future: { offset: 0, keep: 0, append: [] },
+      },
+    });
+    expect(JSON.parse(state.past).at(-1)).toEqual(snapshot('current'));
+    expect(state.future).toBe('[]');
+    await expect(service.save(state.id, {
+      nodes: [], edges: [], revision: 7,
+      history: { past: { offset: 0, keep: 0, append: [] }, future: { offset: 0, keep: 0, append: [] } },
+    })).rejects.toMatchObject({ status: 409 });
+    await expect(service.save(state.id, {
+      nodes: [], edges: [], revision: 8,
+      history: { past: { offset: -1, keep: 0, append: [] }, future: { offset: 0, keep: 0, append: [] } },
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
   it('increments revisions and rejects stale saves', async () => {
     const prisma = {
       canvasState: {
@@ -39,6 +114,22 @@ describe('CanvasService', () => {
       }),
     ).rejects.toMatchObject({ status: 409 });
     expect(prisma.canvasState.create).not.toHaveBeenCalled();
+  });
+
+  it('retains unseen Agent undo snapshots when rebasing local history after remote edits', async () => {
+    const agentSnapshot = { nodes: [{ id: 'before-agent' }], edges: [], agentRunId: 'run-1' };
+    const localSnapshot = { nodes: [{ id: 'before-local-edit' }], edges: [] };
+    const findUnique = jest.fn().mockResolvedValue({ revision: 5, past: JSON.stringify([agentSnapshot]) });
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const service = new CanvasService({ canvasState: { findUnique, updateMany } } as any);
+    await expect(service.save('canvas-1', {
+      nodes: [], edges: [], past: [localSnapshot], future: [], revision: 5, preserveAgentHistory: true,
+    })).resolves.toEqual({ success: true, revision: 6, agentHistory: [agentSnapshot] });
+    expect(JSON.parse(updateMany.mock.calls[0][0].data.past)).toEqual([agentSnapshot, localSnapshot]);
+    await expect(service.save('canvas-1', {
+      nodes: [], edges: [], past: [agentSnapshot, localSnapshot], future: [], revision: 5, preserveAgentHistory: true,
+    })).resolves.toEqual({ success: true, revision: 6 });
+    expect(JSON.parse(updateMany.mock.calls[1][0].data.past)).toEqual([agentSnapshot, localSnapshot]);
   });
 
   it('uses the explicitly selected image as the canvas cover', async () => {

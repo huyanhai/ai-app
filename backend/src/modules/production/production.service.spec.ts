@@ -716,6 +716,7 @@ describe('ProductionService staged planning', () => {
       expect.stringContaining('确认后的需求'),
       undefined,
       expect.any(Function),
+      { comedyMode: 'none', workflow: undefined },
     );
     expect(planner.reviewStory).toHaveBeenCalledTimes(1);
     expect(result.plan.story).toBe(story.story);
@@ -729,6 +730,67 @@ describe('ProductionService staged planning', () => {
     expect(planner.script).not.toHaveBeenCalled();
     expect(planner.characters).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { comedyMode: 'general', brief: '角色用错误的方法完成一个小目标' },
+    { comedyMode: 'none', brief: '一个没有笑点、以悲伤收束的家庭故事' },
+  ])(
+    'propagates confirmed $comedyMode through story generation and review',
+    async ({ comedyMode, brief }) => {
+      const story = {
+        title: '无声短片',
+        synopsis: '一个小目标引发连续误会',
+        story: '角色主动行动后造成可见的喜剧结果',
+        sourceBasis: ['原始创意'],
+        creativeAdditions: ['角色选择'],
+        storyArc: {
+          goal: '完成目标',
+          obstacle: '行动产生阻力',
+          action: '主动改变策略',
+          result: '局面发生变化',
+          change: '角色获得新处境',
+        },
+        visualStyle: '二维动画',
+        ratio: '16:9',
+      };
+      const planner = {
+        story: jest.fn().mockResolvedValue(story),
+        reviewStory: jest.fn().mockResolvedValue({ issues: [] }),
+        script: jest.fn(),
+      };
+      const project = {
+        id: 'comedy-project',
+        idea: '一个原创故事',
+        status: 'requirements_review',
+        requirements: JSON.stringify({
+          status: 'ready',
+          brief,
+          questions: [],
+          comedyMode,
+        }),
+        plan: '{}',
+        events: '[]',
+        edges: '[]',
+        nodes: '[]',
+      };
+      const { service } = makeService(project, planner);
+
+      await service.confirmStage('comedy-project', { nodes: [], edges: [] });
+
+      expect(planner.story).toHaveBeenCalledWith(
+        expect.stringContaining(brief),
+        undefined,
+        expect.any(Function),
+        { comedyMode, workflow: undefined },
+      );
+      expect(planner.reviewStory).toHaveBeenCalledWith(
+        expect.stringContaining(brief),
+        expect.objectContaining({ story: story.story }),
+        undefined,
+        { comedyMode, workflow: undefined },
+      );
+    },
+  );
 
   it('automatically repairs blocking stories and reviews them again before confirmation', async () => {
     const initialStory = {
@@ -978,76 +1040,94 @@ describe('ProductionService staged planning', () => {
     expect(planner.reviewStory).not.toHaveBeenCalled();
   });
 
-  it('automatically repairs a blocked story and passes an approved story into script writing', async () => {
-    const story = {
-      title: '短片',
-      synopsis: '梗概',
-      story: '完整故事',
-      sourceBasis: ['原始创意'],
-      creativeAdditions: [],
-      storyArc: {
-        goal: '目标',
-        obstacle: '阻碍',
-        action: '行动',
-        result: '结果',
-        change: '变化',
-      },
-      visualStyle: '写实',
-      ratio: '16:9',
-    };
-    const blocking = {
-      severity: 'blocking',
-      category: 'continuity',
-      evidence: '人物从船外消失',
-      problem: '人物位置跳变',
-      suggestion: '交代返回过程',
-    };
-    const planner = {
-      story: jest
-        .fn()
-        .mockResolvedValue({ ...story, story: '自动修复后的故事' }),
-      reviewStory: jest.fn().mockResolvedValue({ issues: [] }),
-      script: jest.fn().mockResolvedValue(script),
-    };
-    const project = {
-      id: 'project-1',
-      idea: '原始创意',
-      status: 'story_review',
-      requirements: JSON.stringify({
-        status: 'ready',
-        brief: '确认后的需求',
-        questions: [],
-      }),
-      plan: JSON.stringify({ ...story, storyReview: { issues: [blocking] } }),
-      events: '[]',
-      edges: '[]',
-      nodes: JSON.stringify([
-        {
-          id: 'production-story',
-          type: 'textNode',
-          position: { x: 0, y: 0 },
-          data: { text: story.story, production: { kind: 'story' } },
+  it.each(['general', 'none'])(
+    'keeps confirmed %s when repairing and adapting an approved story',
+    async (comedyMode) => {
+      const story = {
+        title: '短片',
+        synopsis: '梗概',
+        story: '完整故事',
+        sourceBasis: ['原始创意'],
+        creativeAdditions: [],
+        storyArc: {
+          goal: '目标',
+          obstacle: '阻碍',
+          action: '行动',
+          result: '结果',
+          change: '变化',
         },
-      ]),
-    };
-    const { service } = makeService(project, planner);
-    const repaired = await service.confirmStage('project-1', {
-      nodes: JSON.parse(project.nodes),
-      edges: [],
-    });
-    expect(repaired.plan.story).toBe('自动修复后的故事');
-    expect(repaired.plan.storyReview).toEqual({ issues: [] });
-    expect(planner.script).not.toHaveBeenCalled();
+        visualStyle: '写实',
+        ratio: '16:9',
+        comedyMode,
+      };
+      const blocking = {
+        severity: 'blocking',
+        category: 'continuity',
+        evidence: '人物从船外消失',
+        problem: '人物位置跳变',
+        suggestion: '交代返回过程',
+      };
+      const planner = {
+        story: jest
+          .fn()
+          .mockResolvedValue({ ...story, story: '自动修复后的故事' }),
+        reviewStory: jest.fn().mockResolvedValue({ issues: [] }),
+        script: jest.fn().mockResolvedValue(script),
+      };
+      const project = {
+        id: 'project-1',
+        idea: '原始创意',
+        status: 'story_review',
+        requirements: JSON.stringify({
+          status: 'ready',
+          brief: '确认后的需求',
+          questions: [],
+          comedyMode,
+        }),
+        plan: JSON.stringify({ ...story, storyReview: { issues: [blocking] } }),
+        events: '[]',
+        edges: '[]',
+        nodes: JSON.stringify([
+          {
+            id: 'production-story',
+            type: 'textNode',
+            position: { x: 0, y: 0 },
+            data: { text: story.story, production: { kind: 'story' } },
+          },
+        ]),
+      };
+      const { service } = makeService(project, planner);
+      const repaired = await service.confirmStage('project-1', {
+        nodes: JSON.parse(project.nodes),
+        edges: [],
+      });
+      expect(repaired.plan.story).toBe('自动修复后的故事');
+      expect(repaired.plan.storyReview).toEqual({ issues: [] });
+      expect(planner.story.mock.calls[0][3]).toEqual({
+        comedyMode,
+        workflow: undefined,
+      });
+      expect(planner.reviewStory.mock.calls[0][3]).toEqual({
+        comedyMode,
+        workflow: undefined,
+      });
+      expect(planner.script).not.toHaveBeenCalled();
 
-    project.plan = JSON.stringify({ ...story, storyReview: { issues: [] } });
-    const result = await service.confirmStage('project-1', {
-      nodes: JSON.parse(project.nodes),
-      edges: [],
-    });
-    expect(result.status).toBe('script_review');
-    expect(planner.script.mock.calls[0][0]).toContain('approvedStory');
-    expect(result.plan.story).toBe(story.story);
-  });
+      project.plan = JSON.stringify({ ...story, storyReview: { issues: [] } });
+      const result = await service.confirmStage('project-1', {
+        nodes: JSON.parse(project.nodes),
+        edges: [],
+      });
+      expect(result.status).toBe('script_review');
+      expect(planner.script.mock.calls[0][0]).toContain('approvedStory');
+      expect(planner.script.mock.calls[0][3]).toEqual({
+        comedyMode,
+        workflow: undefined,
+      });
+      expect(result.plan.story).toBe(story.story);
+      expect(result.plan.comedyMode).toBe(comedyMode);
+    },
+  );
 
   it('requires re-review when the story text is edited on the canvas', async () => {
     const story = {
@@ -1305,7 +1385,35 @@ describe('ProductionService staged planning', () => {
       characters: jest.fn(),
       storyboard: jest.fn(),
     };
-    const plan = { ...script, characters: [] };
+    const comedyPerformance = {
+      characterDrivers: [
+        {
+          character: '小林',
+          goal: '擦干天台座椅',
+          comicTrait: '爱面子',
+          strategy: '假装一切都在掌控中',
+          choicePattern: '越出错越摆出从容姿态',
+        },
+      ],
+      rule: '每次甩开雨水都会溅回自己身上',
+      beats: [
+        {
+          beat: '装作从容',
+          setup: '座椅积水',
+          choice: '大力甩开水珠',
+          payoff: '水珠溅满衣服',
+          reaction: '僵住后强行微笑',
+          change: '座椅干了，自己湿了',
+          rhythm: '快动作后停顿',
+        },
+      ],
+    };
+    const plan = {
+      ...script,
+      comedyMode: 'silent-physical',
+      comedyPerformance,
+      characters: [],
+    };
     const project = {
       id: 'project-1',
       idea: '原始创意',
@@ -1332,6 +1440,12 @@ describe('ProductionService staged planning', () => {
     expect(result.status).toBe('script_review');
     expect(planner.script).toHaveBeenCalledTimes(1);
     expect(planner.script.mock.calls[0][0]).toContain('增加一个结尾');
+    expect(planner.script.mock.calls[0][3]).toEqual({
+      comedyMode: 'silent-physical',
+      workflow: undefined,
+      comedyPerformance,
+    });
+    expect(result.plan.comedyMode).toBe('silent-physical');
     expect(planner.characters).not.toHaveBeenCalled();
     expect(planner.storyboard).not.toHaveBeenCalled();
   });

@@ -24,6 +24,7 @@ import { useCanvasId } from "@/components/pipeline/canvas-workspace-context";
 import { TextScene } from "backend/src/common/utils/text-scene";
 import { storyboardImageLayoutPrompt } from "backend/src/common/llm/prompts/storyboard-image";
 import { previzReviewError } from "backend/src/common/utils/previz-rules";
+import { visualReferenceMessages, visualReferenceNodes } from "backend/src/common/utils/visual-references";
 
 // 文本节点走会话接口（见 chat），不在此表中
 const SUBMIT_URL: Partial<Record<NodeType, string>> = {
@@ -121,8 +122,9 @@ export const useGenerate = (
   const disabled = useMemo(() => {
     const hasStageReference = nodeType === NodeType.VideoNode && stageNodes.length > 0;
     const hasVideoReference = nodeType === NodeType.VideoNode && videoNodes.length > 0;
-    return !textNodes.length && !imageNodes.length && !hasStageReference && !hasVideoReference && isEmpty;
-  }, [nodeType, textNodes, imageNodes, videoNodes, stageNodes, isEmpty]);
+    const hasSubjectReference = subjectNodes.some((node) => node.data.url);
+    return !textNodes.length && !imageNodes.length && !hasSubjectReference && !hasStageReference && !hasVideoReference && isEmpty;
+  }, [nodeType, textNodes, imageNodes, subjectNodes, videoNodes, stageNodes, isEmpty]);
 
   const updateNodeData = useCallback(
     <T extends TAllNodes["data"]>(id: string, data: T) => {
@@ -229,8 +231,9 @@ export const useGenerate = (
     if (!url) return;
     const sceneReference = nodeType === NodeType.ImageNode &&
       nodeData?.production?.kind === "sceneReference";
+    const previzScope = nodeType === NodeType.ImageNode ? nodeData?.production?.previzScope : undefined;
     const storyboard = nodeType === NodeType.ImageNode &&
-      ["storyboard", "storyboardPreviz"].includes(nodeData?.production?.kind ?? "");
+      (previzScope || ["storyboard", "storyboardPreviz"].includes(nodeData?.production?.kind ?? ""));
     const storyboardSceneReference = storyboard &&
       imageNodes.some((node) => node.data.production?.kind === "sceneReference");
 
@@ -270,7 +273,7 @@ export const useGenerate = (
       }
     }
     if (stageReferences.length) {
-      if (stageReferences.length > 1 || textNodes.length || imageNodes.length || videoNodes.length || editorMessages?.length) {
+      if (stageReferences.length > 1 || textNodes.length || imageNodes.length || subjectNodes.length || videoNodes.length || editorMessages?.length) {
         updateNodeData(nodeId, {
           status: ChunkStatus.FAILED,
           error: "几何预演仅支持单个导演台连接，请使用独立视频节点",
@@ -325,21 +328,20 @@ export const useGenerate = (
         ? [message.image_url]
         : [],
     ));
-    const orderedImageNodes = nodeType === NodeType.VideoNode
-      ? [...imageNodes].sort((left, right) => {
-          const rank = (node: TNodeImage) => {
+    const referenceNodes = visualReferenceNodes([...imageNodes, ...subjectNodes]);
+    const orderedReferences = nodeType === NodeType.VideoNode
+      ? [...referenceNodes].sort((left, right) => {
+          const rank = (node: TNodeImage | TNodeSubject) => {
             if (node.data.production?.kind === "storyboard" || node.data.title?.includes("分镜图")) return 0;
             if (node.data.production?.previzScope) return 1;
             return 2;
           };
           return rank(left) - rank(right);
         })
-      : imageNodes;
+      : referenceNodes;
     const referenceMessages = sceneReference || nodeType === NodeType.VideoNode && previousContinuityEdge
       ? []
-      : orderedImageNodes
-        .filter((image) => image.data.url && !inlineImageUrls.has(image.data.url))
-        .map((image) => ({ type: "image_url" as const, image_url: image.data.url }));
+      : visualReferenceMessages(orderedReferences, inlineImageUrls);
     let videoReferenceMessages: { type: "video_url"; video_url: string }[] = [];
     if (nodeType === NodeType.VideoNode) {
       try {
@@ -423,7 +425,7 @@ export const useGenerate = (
     const abortController = new AbortController();
     abortRef.current = abortController;
     const toolbox = nodeData?.config?.toolbox;
-    const palettePrompt = toolbox?.palette
+    const palettePrompt = !previzScope && toolbox?.palette
       ? typeof toolbox.palette === "string"
         ? `配色方案：${toolbox.palette}`
         : `配色方案：${toolbox.palette.name}\n色板：${toolbox.palette.colors.join("、")}`
@@ -434,13 +436,13 @@ export const useGenerate = (
       toolbox?.camera?.focal && `焦距：${toolbox.camera.focal}`,
       toolbox?.camera?.aperture && `光圈：${toolbox.camera.aperture}`,
       palettePrompt,
-      toolbox?.style && `画面风格：${toolbox.style}`,
+      !previzScope && toolbox?.style && `画面风格：${toolbox.style}`,
       toolbox?.movement && `运镜方式：${toolbox.movement}`,
     ].filter(Boolean).join("\n");
     const videoReferencePrompt = videoReferenceMessages.length
       ? "视频参考用于保持角色动作、移动路径、相机运镜和时序；图片参考仅用于人物外观、服装、材质和环境。不要改变预演视频的动作与镜头设计。"
       : "";
-    const storyboardLayoutPrompt = storyboard ? storyboardImageLayoutPrompt(
+    const storyboardLayoutPrompt = storyboard && !previzScope ? storyboardImageLayoutPrompt(
       promptMessages.map((message) => {
         if (typeof message === "string") return message;
         return message && typeof message === "object" && "text" in message ? String(message.text) : "";
@@ -453,7 +455,7 @@ export const useGenerate = (
       ...(previousContinuityEdge && nodeData?.production?.continuity?.prompt ? [{ type: "text" as const, text: nodeData.production.continuity.prompt }] : []),
       ...(hasOutgoingContinuity && nodeData?.production?.outgoingContinuity?.prompt ? [{ type: "text" as const, text: nodeData.production.outgoingContinuity.prompt }] : []),
       ...(storyboardLayoutPrompt ? [{ type: "text" as const, text: storyboardLayoutPrompt }] : []),
-      ...(storyboardSceneReference ? [{ type: "text" as const, text: "场景参考图只提供地点、空间布局、材质、光线与色彩，不继承其无人空景状态、机位、构图或生成提示词；当前分镜的角色、动作、机位和构图以当前提示词为准。" }] : []),
+      ...(storyboardSceneReference && !previzScope ? [{ type: "text" as const, text: "场景参考图只提供地点、空间布局、材质、光线与色彩，不继承其无人空景状态、机位、构图或生成提示词；当前分镜的角色、动作、机位和构图以当前提示词为准。" }] : []),
       ...(toolboxPrompt ? [{ type: "text" as const, text: toolboxPrompt }] : []),
     ];
     const requestDuration = videoNodes.length && !nodeData?.config?.durationTouched
@@ -482,6 +484,7 @@ export const useGenerate = (
         assetKind: sceneReference ? "sceneReference" : undefined,
         config: {
           ...nodeData?.config,
+          previzScope,
           firstFrameUrl: previousContinuityEdge
             ? previousContinuityNode?.data.production?.lastFrameUrl
             : nodeData?.config?.firstFrameUrl,
@@ -560,7 +563,7 @@ export const useGenerate = (
     }).finally(() => {
       if (abortRef.current === abortController) abortRef.current = null;
     });
-  }, [canvasId, nodeType, nodeData, textNodes, imageNodes, videoNodes, stageNodes, nodes, getNode, nodeId, updateNodeData, chat, isImageEditing, isOutpainting, isUpscaling, previousContinuityEdge, previousContinuityNode, hasOutgoingContinuity]);
+  }, [canvasId, nodeType, nodeData, textNodes, imageNodes, subjectNodes, videoNodes, stageNodes, nodes, getNode, nodeId, updateNodeData, chat, isImageEditing, isOutpainting, isUpscaling, previousContinuityEdge, previousContinuityNode, hasOutgoingContinuity]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();

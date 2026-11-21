@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '@/common/prisma/prisma.service';
 import { createCanvasTools, CanvasToolContext } from '@/common/llm/tools/canvas-tools';
@@ -11,10 +11,12 @@ import { GenerationService } from '../generation/generation.service';
 import { ChunkStatus } from '@/common/utils/ai-stream-utils';
 import { AgentAssetService } from './agent-asset.service';
 import { AgentSkillService } from './agent-skill.service';
+import { AgentRuntimeService } from './agent-runtime.service';
 import { RunContext, ToolDeclaration } from './platform.types';
 import { harnessInfo, systemPrompt, toolDeclarations } from './tool-definitions';
 import { storyboardImageLayoutPrompt } from '@/common/llm/prompts/storyboard-image';
 import { previzReviewError } from '@/common/utils/previz-rules';
+import { visualReferenceNodes, visualReferenceLabel, visualReferencePurpose } from '@/common/utils/visual-references';
 
 type JsonObject = Record<string, any>;
 type ModelCall = {
@@ -34,7 +36,7 @@ const requiredString = (value: unknown, name: string) => {
 const nodeKind = (type: string): 'image' | 'video' | 'audio' | undefined =>
   ({ imageNode: 'image', videoNode: 'video', audioNode: 'audio' })[type] as 'image' | 'video' | 'audio' | undefined;
 const mediaType = (kind: string) => kind === 'music' ? 'audio' : kind;
-const referenceLabel = (node: JsonObject) => String(node.data?.title || '')
+const referenceLabel = (node: JsonObject) => String(node.data?.name?.trim() || node.data?.title || '')
   .replace(/\s*(?:·\s*)?(?:角色|道具)?三视图.*$/, '')
   .replace(/\s*(?:·\s*)?场景参考图.*$/, '')
   .trim();
@@ -45,9 +47,10 @@ const contextTokens = (params: JsonObject) => {
 
 @Injectable()
 export class AgentPlatformService {
+  private readonly logger = new Logger(AgentPlatformService.name);
   private readonly contexts = new Map<string, CanvasToolContext>();
   private readonly idempotency = new Map<string, { fingerprint: string; result: Promise<unknown> }>();
-  private readonly executions = new Map<string, JsonObject>();
+  private readonly executions = new Map<string, Promise<JsonObject>>();
   private readonly taskNodes = new Map<string, string>();
   private readonly calls = new Map<string, ModelCall>();
 
@@ -61,6 +64,7 @@ export class AgentPlatformService {
     private readonly assets: AgentAssetService,
     private readonly skills: AgentSkillService,
     private readonly generation: GenerationService,
+    private readonly runtime: AgentRuntimeService,
   ) {}
 
   async models(category = 'text') {
@@ -405,18 +409,32 @@ export class AgentPlatformService {
       throw new BadRequestException('审批状态不对');
     }
     const key = `${rc.run_id}:${kind}:${approvalId}`;
-    if (this.executions.has(key)) return this.executions.get(key);
+    const existing = this.executions.get(key);
+    if (existing) return existing;
     if (outcome.status === 'rejected' || kind === 'ask') {
       const result = { status: 'none', outcome_text: this.outcomeText(kind, outcome) };
-      this.executions.set(key, result);
-      return result;
+      const execution = Promise.resolve(result);
+      this.executions.set(key, execution);
+      return execution;
     }
-    let result: JsonObject;
-    if (kind === 'delete') result = await this.executeDelete(rc, outcome);
-    else if (kind === 'generate') result = await this.executeGenerate(rc, outcome);
-    else throw new BadRequestException('审批种类不对');
-    this.executions.set(key, result);
-    return result;
+    if (kind !== 'delete' && kind !== 'generate') {
+      throw new BadRequestException('审批种类不对');
+    }
+    const execution: Promise<JsonObject> = Promise.resolve()
+      .then(async (): Promise<JsonObject> =>
+        kind === 'delete'
+          ? await this.executeDelete(rc, outcome)
+          : await this.executeGenerate(rc, outcome),
+      )
+      .then(
+        (result) => result,
+        (error) => {
+          this.executions.delete(key);
+          throw error;
+        },
+      );
+    this.executions.set(key, execution);
+    return execution;
   }
 
   private async executeTool(rc: RunContext, declaration: ToolDeclaration, callId: string, args: JsonObject) {
@@ -684,23 +702,25 @@ export class AgentPlatformService {
           if (reviewError) throw new BadRequestException(reviewError);
           const kind = nodeKind(node.type);
           if (!kind) throw new BadRequestException('节点类型不支持生成');
+          const previzScope = kind === 'image' ? node.data?.production?.previzScope : undefined;
           const runtime = await this.modelsService.runtime(item.model_key, kind);
           const config = { ...(node.data?.config || {}) };
           const basePrompt = node.data?.draftText || node.data?.text || node.data?.description || node.data?.prompt || node.data?.title;
           if (!basePrompt) throw new BadRequestException('节点缺少生成提示词');
-          const nodes = new Map<string, JsonObject>(state.nodes.map((stateNode): [string, JsonObject] => [stateNode.id, stateNode]));
-          const connectedReferences = state.edges
+          type ReferenceNode = (typeof state.nodes)[number];
+          const nodes = new Map(state.nodes.map((stateNode) => [stateNode.id, stateNode] as const));
+          const connectedReferences = visualReferenceNodes(state.edges
             .filter((edge) => edge.target === item.node_id && !['continuity', 'sceneMembership'].includes(edge.data?.kind))
             .map((edge) => nodes.get(edge.source))
-            .filter((reference): reference is JsonObject => reference?.type === 'imageNode' && typeof reference.data?.url === 'string' && reference.data.url);
+            .filter((reference): reference is ReferenceNode => Boolean(reference)));
           const connectedIds = new Set(connectedReferences.map((reference) => reference.id));
           const characterIds = new Set<string>(node.data?.production?.characterIds || []);
-          const isStoryboard = ['storyboard', 'storyboardPreviz'].includes(node.data?.production?.kind) ||
+          const isStoryboard = previzScope || ['storyboard', 'storyboardPreviz'].includes(node.data?.production?.kind) ||
             /分镜|故事板/.test(String(node.data?.title || ''));
-          const inferredByIdentity = new Map<string, JsonObject>();
+          const inferredByIdentity = new Map<string, ReferenceNode>();
           if (isStoryboard) {
-            for (const reference of state.nodes as JsonObject[]) {
-              if (connectedIds.has(reference.id) || reference.type !== 'imageNode' || !reference.data?.url) continue;
+            for (const reference of state.nodes) {
+              if (connectedIds.has(reference.id) || !visualReferenceNodes([reference]).length) continue;
               const label = referenceLabel(reference);
               const characterId = reference.data?.production?.characterId;
               if (!characterIds.has(characterId) && (!label || !String(basePrompt).includes(label))) continue;
@@ -714,7 +734,7 @@ export class AgentPlatformService {
             })));
           }
           const configuredReferenceUrl = config.referenceUrl || config.image || undefined;
-          const referencesByUrl = new Map<string, JsonObject>();
+          const referencesByUrl = new Map<string, ReferenceNode>();
           for (const reference of [...connectedReferences, ...inferredReferences]) {
             const url = reference.data.url as string;
             if (!referencesByUrl.has(url)) referencesByUrl.set(url, reference);
@@ -729,23 +749,28 @@ export class AgentPlatformService {
             return rank(left) - rank(right);
           });
           const referenceUrls = [
-            ...referencesByUrl.keys(),
+            ...references.map((reference) => reference.data.url as string),
             ...(typeof configuredReferenceUrl === 'string' && configuredReferenceUrl ? [configuredReferenceUrl] : []),
           ].filter((url, index, urls) => urls.indexOf(url) === index);
           const referenceUrl = referenceUrls[0];
           const prompt = [
             String(basePrompt),
-            ...(isStoryboard ? [storyboardImageLayoutPrompt(String(basePrompt))] : []),
-            ...(isStoryboard && references.length ? [
+            ...(isStoryboard && !previzScope ? [storyboardImageLayoutPrompt(String(basePrompt))] : []),
+            ...(isStoryboard && !previzScope && references.length ? [
               '分镜参考要求：将参考图中的角色放入本镜场景，严格保持各角色的脸型、体型、配色、服装和辨识特征。角色三视图仅用于提取身份外观，禁止复制三视图排版、角色设定表或白底设定图；场景图只参考环境与美术风格，不得替换或融合角色身份。',
             ] : []),
             ...(references.length ? [`参考图映射（编号与后续图片一一对应，禁止互换身份或混合物体结构）：\n${references
-              .map((reference, index) => `图片${index + 1}＝${reference.data?.title ?? reference.id}`)
+              .map((reference, index) => `图片${index + 1}＝${visualReferenceLabel(reference)}（${visualReferencePurpose(reference)}）`)
               .join('\n')}`] : []),
           ].join('\n\n');
           const job = await this.generation.create({
             kind, prompt: String(prompt), modelId: runtime.id, modelName: runtime.name,
-            config: { ...config, ...(referenceUrls.length ? { referenceUrls } : {}) },
+            config: {
+              ...config,
+              count: 1,
+              ...(referenceUrls.length ? { referenceUrls } : {}),
+              ...(previzScope ? { previzScope } : {}),
+            },
             ...(referenceUrl ? { referenceUrl } : {}),
           });
           this.taskNodes.set(job.id, item.node_id);
@@ -768,7 +793,17 @@ export class AgentPlatformService {
   private async runGeneration(rc: RunContext, taskId: string, nodeId: string, kind: string) {
     try {
       for await (const _event of this.generation.run(taskId)) { /* consume the real generation stream */ }
-      const job = await this.generation.get(taskId);
+    } catch (error) {
+      this.logger.warn(`生成流中断，将读取已持久化的任务状态：${taskId} ${String(error)}`);
+    }
+    let job: Awaited<ReturnType<GenerationService['get']>>;
+    try {
+      job = await this.generation.get(taskId);
+    } catch (error) {
+      this.logger.warn(`读取生成任务失败：${taskId} ${String(error)}`);
+      return;
+    }
+    try {
       await this.updateTaskNode(rc, nodeId, taskId, job.status, job.urls[0], job.error || undefined);
       if (job.status === 'succeeded') {
         await this.prisma.generationRecord.createMany({
@@ -779,7 +814,14 @@ export class AgentPlatformService {
         });
       }
     } catch (error) {
-      await this.updateTaskNode(rc, nodeId, taskId, 'failed', undefined, error instanceof Error ? error.message : String(error));
+      // Canvas/history projection must not turn a persisted successful generation into a failure.
+      this.logger.warn(`同步生成结果失败：${taskId} ${String(error)}`);
+    } finally {
+      if (job.status === 'succeeded' || job.status === 'failed') {
+        void this.runtime.taskSettled(rc.run_id, taskId, job.status).catch((error) => {
+          this.logger.warn(`任务完成通知失败，后台等待将自动对账：${taskId} ${String(error)}`);
+        });
+      }
     }
   }
 

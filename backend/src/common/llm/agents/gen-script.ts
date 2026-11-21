@@ -1,6 +1,6 @@
-import { createAgent, tool } from 'langchain';
-import { AnySubAgent } from 'deepagents';
 import { createChatModel, RuntimeModel } from '..';
+import { createAgent } from '../pi/agent';
+import { AnySubAgent, tool } from '../pi/tools';
 import * as z from 'zod';
 import { Screenwriter } from './screenwriter';
 import { CharacterExtractor } from './character-extractor';
@@ -71,7 +71,7 @@ export const createGenScriptAgent = (
         streaming: true,
       }),
       systemPrompt: SYSTEM_PROMPT,
-      tools: [developStoryTool, writeScriptTool],
+      tools: [developStoryTool, writeScriptTool, roleExtractionTool],
     }),
     tools: [developStoryTool, writeScriptTool, roleExtractionTool],
   };

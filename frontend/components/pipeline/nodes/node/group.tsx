@@ -1,8 +1,9 @@
 "use client";
 
-import { memo, useRef } from "react";
+import { memo, useCallback, useRef } from "react";
 import { LayoutGrid } from "lucide-react";
-import { NodeProps, NodeResizer, useNodes } from "@xyflow/react";
+import { NodeProps, NodeResizer, useStore, type ReactFlowState } from "@xyflow/react";
+import { shallow } from "zustand/shallow";
 import { TAllNodes, TNodeGroup } from "../../types";
 
 const GROUP_PADDING = 20;
@@ -10,25 +11,24 @@ const GROUP_MIN_WIDTH = 400;
 const GROUP_MIN_HEIGHT = 240;
 
 const GroupNode = ({ id, data, selected }: NodeProps<TNodeGroup>) => {
-  const nodes = useNodes<TAllNodes>();
   const resizeBounds = useRef<{ left: number; top: number; right: number; bottom: number } | null>(null);
-  const childNodes = nodes.filter((node) => node.parentId === id);
-  const contentBounds = childNodes.reduce<{ left: number; top: number; right: number; bottom: number } | null>(
-    (bounds, node) => {
+  const contentBounds = useStore(useCallback((state: ReactFlowState<TAllNodes>) => {
+    let bounds: { left: number; top: number; right: number; bottom: number } | null = null;
+    for (const node of state.parentLookup.get(id)?.values() ?? []) {
       const left = node.position.x;
       const top = node.position.y;
       const right = left + (node.measured?.width ?? node.width ?? 0);
       const bottom = top + (node.measured?.height ?? node.height ?? 0);
 
-      return bounds ? {
+      bounds = bounds ? {
         left: Math.min(bounds.left, left),
         top: Math.min(bounds.top, top),
         right: Math.max(bounds.right, right),
         bottom: Math.max(bounds.bottom, bottom),
       } : { left, top, right, bottom };
-    },
-    null,
-  );
+    }
+    return bounds;
+  }, [id]), shallow);
   const minWidth = Math.max(
     GROUP_MIN_WIDTH,
     contentBounds ? contentBounds.right - contentBounds.left + GROUP_PADDING * 2 : 0,

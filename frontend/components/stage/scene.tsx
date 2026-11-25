@@ -1,6 +1,6 @@
 "use client";
 
-import { ComponentRef, Fragment, RefObject, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ComponentRef, Fragment, RefObject, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, createPortal, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import {
   Environment,
@@ -38,6 +38,7 @@ type SceneProps = {
   currentTime?: number;
   resetKey?: number;
   focusKey?: number;
+  onViewChange?: (view: { position: StagePoint; target: StagePoint; fov: number }) => void;
   bottomOffset?: number;
   placing?: boolean;
   pathDraft?: { objectId: string; kind: "character" | "camera" | "target"; origin: StagePoint; points: StagePoint[] } | null;
@@ -508,6 +509,7 @@ function SelectableObject({
   preview,
   currentTime,
   pathEditing = false,
+  placing = false,
   onSelect,
   onTransform,
   onAddAction,
@@ -523,6 +525,7 @@ function SelectableObject({
   preview: boolean;
   currentTime: number;
   pathEditing?: boolean;
+  placing?: boolean;
   onSelect?: (id: string) => void;
   onTransform?: (id: string, object: StageObject) => void;
   onAddAction?: (id: string) => void;
@@ -533,7 +536,34 @@ function SelectableObject({
   onPoseChange?: SceneProps["onPoseChange"];
 }) {
   const group = useRef<THREE.Group>(null!);
+  const gizmoDragging = useRef(false);
+  const [cameraNearEye, setCameraNearEye] = useState(false);
+  const orbit = useThree((state) => state.controls) as OrbitControlsRef | null;
+  const invalidate = useThree((state) => state.invalidate);
+  const drag = useRef<{ pointerId: number; plane: THREE.Plane; offset: THREE.Vector3; origin: THREE.Vector3; startX: number; startY: number; moved: boolean; orbitEnabled: boolean } | null>(null);
   const boneEditing = poseMode && selected && object.type === "character" && Boolean(object.pose);
+  useEffect(() => () => {
+    if (drag.current && orbit) orbit.enabled = drag.current.orbitEnabled;
+  }, [orbit]);
+  useFrame(({ camera }) => {
+    if (object.type !== "camera" || !group.current) return;
+    const nearEye = camera.position.distanceToSquared(group.current.position) < 1;
+    group.current.visible = !nearEye;
+    if (nearEye !== cameraNearEye) setCameraNearEye(nearEye);
+  });
+  const finishDrag = (event: ThreeEvent<PointerEvent>, commit: boolean) => {
+    const currentDrag = drag.current;
+    if (!currentDrag || event.pointerId !== currentDrag.pointerId) return;
+    event.stopPropagation();
+    drag.current = null;
+    if (orbit) orbit.enabled = currentDrag.orbitEnabled;
+    const target = event.target as HTMLElement | null;
+    if (target?.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    if (!group.current) return;
+    if (commit && currentDrag.moved) onTransform?.(object.id, { ...object, position: group.current.position.toArray() });
+    else group.current.position.copy(currentDrag.origin);
+    invalidate();
+  };
   if (preview && object.type === "camera") return null;
   const model = (
     <group
@@ -541,7 +571,33 @@ function SelectableObject({
       position={object.position}
       rotation={object.rotation}
       scale={object.scale}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || tool !== "translate" || object.locked || preview || pathEditing || placing || boneEditing || gizmoDragging.current || group.current.visible === false) return;
+        event.stopPropagation();
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -group.current.position.y);
+        const point = event.ray.intersectPlane(plane, new THREE.Vector3());
+        if (!point) return;
+        drag.current = { pointerId: event.pointerId, plane, offset: group.current.position.clone().sub(point), origin: group.current.position.clone(), startX: event.clientX, startY: event.clientY, moved: false, orbitEnabled: orbit?.enabled ?? false };
+        if (orbit) orbit.enabled = false;
+        (event.target as HTMLElement | null)?.setPointerCapture(event.pointerId);
+        onSelect?.(object.id);
+      }}
+      onPointerMove={(event) => {
+        const currentDrag = drag.current;
+        if (!currentDrag || event.pointerId !== currentDrag.pointerId) return;
+        event.stopPropagation();
+        if (!currentDrag.moved && Math.hypot(event.clientX - currentDrag.startX, event.clientY - currentDrag.startY) < 3) return;
+        const point = event.ray.intersectPlane(currentDrag.plane, new THREE.Vector3());
+        if (!point) return;
+        currentDrag.moved = true;
+        group.current.position.copy(point.add(currentDrag.offset));
+        invalidate();
+      }}
+      onPointerUp={(event) => finishDrag(event, true)}
+      onPointerCancel={(event) => finishDrag(event, false)}
+      onLostPointerCapture={(event) => finishDrag(event, false)}
       onClick={(event: ThreeEvent<MouseEvent>) => {
+        if (group.current.visible === false) return;
         event.stopPropagation();
         onSelect?.(object.id);
       }}
@@ -555,10 +611,10 @@ function SelectableObject({
       )}
     </group>
   );
-  if (!selected || tool === "select" || object.locked || preview || pathEditing) return model;
   return (
     <>
-      <TransformControls
+      {model}
+      {selected && tool !== "select" && !object.locked && !preview && !pathEditing && !cameraNearEye && <TransformControls
         object={group}
         mode={tool}
         size={0.75}
@@ -566,7 +622,9 @@ function SelectableObject({
         showX={!boneEditing}
         showY={!boneEditing}
         showZ={!boneEditing}
+        onMouseDown={() => { gizmoDragging.current = true; }}
         onMouseUp={() => {
+          gizmoDragging.current = false;
           if (!group.current || !onTransform) return;
           const current = group.current;
           onTransform(object.id, {
@@ -576,29 +634,41 @@ function SelectableObject({
             scale: current.scale.toArray(),
           });
         }}
-      >
-        {model}
-      </TransformControls>
+      />}
     </>
   );
 }
 
-function DirectorControls({ resetKey = 0, focusKey = 0, selected, placing = false }: { resetKey?: number; focusKey?: number; selected?: StageObject; placing?: boolean }) {
+function DirectorControls({ resetKey = 0, focusKey = 0, selected, placing = false, onViewChange }: { resetKey?: number; focusKey?: number; selected?: StageObject; placing?: boolean; onViewChange?: SceneProps["onViewChange"] }) {
   const controls = useRef<OrbitControlsRef>(null);
   const camera = useThree((state) => state.camera);
+  const selectedRef = useRef(selected);
+  const onViewChangeRef = useRef(onViewChange);
+  useEffect(() => {
+    selectedRef.current = selected;
+    onViewChangeRef.current = onViewChange;
+  }, [selected, onViewChange]);
+  const emitView = useCallback(() => {
+    const target = controls.current?.target;
+    if (!target) return;
+    onViewChangeRef.current?.({ position: camera.position.toArray(), target: target.toArray(), fov: camera instanceof THREE.PerspectiveCamera ? camera.fov : 50 });
+  }, [camera]);
   useEffect(() => {
     camera.position.set(7, 5, 8);
     camera.lookAt(0, 0.8, 0);
     controls.current?.target.set(0, 0.8, 0);
     controls.current?.update();
-  }, [camera, resetKey]);
+    emitView();
+  }, [camera, resetKey, emitView]);
   useEffect(() => {
-    if (!focusKey || !selected) return;
-    controls.current?.target.set(...selected.position);
-    camera.position.set(selected.position[0] + 3, selected.position[1] + 2, selected.position[2] + 4);
+    const object = selectedRef.current;
+    if (!focusKey || !object) return;
+    controls.current?.target.set(...object.position);
+    camera.position.set(object.position[0] + 3, object.position[1] + 2, object.position[2] + 4);
     controls.current?.update();
-  }, [camera, focusKey, selected]);
-  return <OrbitControls ref={controls} makeDefault enabled={!placing} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2.02} />;
+    emitView();
+  }, [camera, focusKey, emitView]);
+  return <OrbitControls ref={controls} makeDefault enabled={!placing} onChange={emitView} onEnd={emitView} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2.02} />;
 }
 
 function Exposure({ value }: { value: number }) {
@@ -662,11 +732,12 @@ function GroundPlacement({ onPlace }: { onPlace?: (position: [number, number, nu
           if (!drag.current || drag.current.pointerId !== event.pointerId) return;
           event.stopPropagation();
           const height = Math.max(0, (drag.current.startClientY - event.clientY) * 0.01);
-          onPlace?.([drag.current.ground[0], height, drag.current.ground[2]]);
+          const position: [number, number, number] = [drag.current.ground[0], height, drag.current.ground[2]];
           drag.current = null;
           setDragging(false);
           const target = event.target as HTMLElement | null;
           if (target?.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+          onPlace?.(position);
         }}
         onPointerCancel={(event) => {
           drag.current = null;
@@ -700,7 +771,7 @@ function GroundPlacement({ onPlace }: { onPlace?: (position: [number, number, nu
   );
 }
 
-function World({ settings, objects, selectedId, tool, preview = false, playing = false, currentTime = 0, resetKey, focusKey, bottomOffset = 0, placing = false, pathDraft, showPath = true, onSelect, onTransform, onPlace, onAddAction, onStartPath, onPathPoint, poseMode, selectedBone, onSelectBone, onPoseChange, cameraPreset, labelRefs }: SceneProps & { labelRefs: LabelRefs }) {
+function World({ settings, objects, selectedId, tool, preview = false, playing = false, currentTime = 0, resetKey, focusKey, onViewChange, bottomOffset = 0, placing = false, pathDraft, showPath = true, onSelect, onTransform, onPlace, onAddAction, onStartPath, onPathPoint, poseMode, selectedBone, onSelectBone, onPoseChange, cameraPreset, labelRefs }: SceneProps & { labelRefs: LabelRefs }) {
   const invalidate = useThree((state) => state.invalidate);
   useEffect(() => invalidate(), [invalidate, settings, objects, selectedId, tool, preview, playing, currentTime, resetKey, focusKey, bottomOffset, placing, pathDraft, showPath, poseMode, selectedBone, cameraPreset]);
   const animatedObjects = objects.map((object) => {
@@ -758,11 +829,11 @@ function World({ settings, objects, selectedId, tool, preview = false, playing =
       {!preview && showPath && pathDraft && <PathVisualization points={pathDraft.points} origin={pathDraft.origin} color={pathDraft.kind === "camera" ? "#d6a84f" : pathDraft.kind === "target" ? "#5cc8d7" : "#b2d2b7"} />}
       {!preview && showPath && objects.filter((object) => object.id === selectedId && object.cameraPath && object.id !== pathDraft?.objectId).map((object) => <PathVisualization key={`camera-path-${object.id}`} points={object.cameraPath!} origin={object.cameraPathOrigin ?? (object.cameraKeyframes?.position?.[0]?.value as StagePoint | undefined) ?? getCameraPathOrigin(object, "camera", currentTime)} color="#d6a84f" />)}
       {!preview && showPath && objects.filter((object) => object.id === selectedId && object.targetPath && object.id !== pathDraft?.objectId).map((object) => <PathVisualization key={`target-path-${object.id}`} points={object.targetPath!} origin={object.targetPathOrigin ?? (object.cameraKeyframes?.target?.[0]?.value as StagePoint | undefined) ?? getCameraPathOrigin(object, "target", currentTime)} color="#5cc8d7" />)}
-      {animatedObjects.filter((object) => (preview && object.type !== "camera") || (!preview && (object.type !== "camera" || object.id === selectedId))).map((object) => (
-        <SelectableObject key={object.id} object={object} selected={!placing && object.id === selectedId} tool={tool} preview={preview} currentTime={currentTime} pathEditing={Boolean(pathDraft)} onSelect={onSelect} onTransform={onTransform} onAddAction={onAddAction} onStartPath={onStartPath} poseMode={poseMode} selectedBone={selectedBone} onSelectBone={onSelectBone} onPoseChange={onPoseChange} />
+      {animatedObjects.filter((object) => preview ? object.type !== "camera" : true).map((object) => (
+        <SelectableObject key={object.id} object={object} selected={!placing && object.id === selectedId} tool={tool} preview={preview} currentTime={currentTime} pathEditing={Boolean(pathDraft) || Boolean(cameraPreset)} placing={placing} onSelect={onSelect} onTransform={onTransform} onAddAction={onAddAction} onStartPath={onStartPath} poseMode={poseMode} selectedBone={selectedBone} onSelectBone={onSelectBone} onPoseChange={onPoseChange} />
       ))}
       {!preview && animatedObjects.filter((object) => object.type !== "camera" || object.id === selectedId).map((object) => <LabelProjection key={`label-${object.id}`} object={object} labelRefs={labelRefs} />)}
-      {preview ? <PreviewCamera object={selected?.type === "camera" ? selected : animatedObjects.find((object) => object.type === "camera")} /> : <DirectorControls resetKey={resetKey} focusKey={focusKey} selected={selected} placing={placing || Boolean(pathDraft) || Boolean(cameraPreset?.placingTarget)} />}
+      {preview ? <PreviewCamera object={selected?.type === "camera" ? selected : animatedObjects.find((object) => object.type === "camera")} /> : <DirectorControls resetKey={resetKey} focusKey={focusKey} selected={selected} placing={placing || Boolean(pathDraft) || Boolean(cameraPreset?.placingTarget)} onViewChange={onViewChange} />}
       {!preview && (
         <GizmoHelper alignment="bottom-right" margin={[64, 64 + bottomOffset]}>
           <GizmoViewport axisColors={["#ed6464", "#70c795", "#6d85e8"]} labelColor="#171717" />

@@ -58,6 +58,7 @@ import { CameraKeyframe, CameraMotion, CameraProperty, CharacterKeyframe, Charac
 import { getStageStorageKey } from "./reference";
 import { canvasHistoryApi } from "@/lib/canvas-history";
 import { useCanvasId } from "@/components/pipeline/canvas-workspace-context";
+import { DirectorView, getAssetDropPosition, getSubjectCameraView, readDraggedAsset, STAGE_ASSET_MIME } from "./camera-shots";
 
 const ENVIRONMENTS = ["影棚", "城市", "自然", "纯黑"];
 const getCharacterModelUrl = (name = "") => name.includes("女性") ? "/stage/models/xbot.fbx" : "/stage/models/ybot.fbx";
@@ -122,6 +123,10 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const [previewOpen, setPreviewOpen] = useState(true);
   const [previewSize, setPreviewSize] = useState(320);
   const [splitPreview, setSplitPreview] = useState(false);
+  const [activeCameraId, setActiveCameraId] = useState("");
+  const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
+  const [cameraShot, setCameraShot] = useState<string | null>(null);
+  const [previewPosition, setPreviewPosition] = useState<{ left: number; top: number } | null>(null);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState({ camera: true, character: true, prop: true });
   const [environmentOpen, setEnvironmentOpen] = useState(false);
@@ -159,8 +164,13 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const [toast, setToast] = useState("");
   const staticSnapshot = useRef<{ settings: StageSettings; objects: StageObject[] } | null>(null);
   const timelineResize = useRef<{ startY: number; startHeight: number } | null>(null);
+  const directorView = useRef<DirectorView>({ position: [7, 5, 8], target: [0, 0.8, 0], fov: 50 });
+  const previewRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLElement>(null);
+  const previewDrag = useRef<{ kind: "move" | "resize"; x: number; y: number; left: number; top: number; width: number } | null>(null);
 
   const selectedObject = objects.find((object) => object.id === selectedId);
+  const previewCamera = objects.find((object) => object.type === "camera" && object.id === activeCameraId) ?? objects.find((object) => object.type === "camera");
   const rotationLocked = selectedObject?.type === "character" && selectedObject.pathAutoRotate;
   const cameras = objects.filter((object) => object.type === "camera" && object.name.includes(search));
   const characters = objects.filter((object) => object.type === "character" && object.name.includes(search));
@@ -174,6 +184,23 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const cameraPresetObjects = cameraPresetCamera && cameraPresetResult ? objects.map((object) => object.id === cameraPresetCamera.id ? applyCameraPresetResult(object, cameraPresetResult) : object) : objects;
   const sceneObjects = cameraPresetDraft?.step === 3 ? cameraPresetObjects : objects;
   const sceneTime = cameraPresetDraft?.step === 3 ? cameraPresetTime : currentTime;
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const observer = new ResizeObserver(() => {
+      const width = Math.min(previewSize, Math.max(160, viewport.clientWidth - 24), Math.max(100, viewport.clientHeight - 24) / 0.59);
+      setPreviewSize(width);
+      setPreviewPosition((current) => {
+        if (!current) return current;
+        const left = Math.max(12, Math.min(current.left, viewport.clientWidth - width - 12));
+        const top = Math.max(12, Math.min(current.top, viewport.clientHeight - width * 0.59 - 12));
+        return left === current.left && top === current.top ? current : { left, top };
+      });
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [previewSize]);
 
   useEffect(() => {
     setSelectedBone(undefined);
@@ -276,6 +303,10 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
         setPlaying((value) => !value);
       }
       if (event.key === "Escape") {
+        setPendingAsset(null);
+        setCameraShot(null);
+        setCameraMenuOpen(false);
+        setSplitPreview(false);
         setPathDraft(null);
         setPathActionOpen(false);
         setActionObjectId(null);
@@ -302,6 +333,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     if (!object) return;
     setFreeCameraMovement(false);
     setSelectedId(objectId);
+    setActiveCameraId(objectId);
     const savedOrigin = kind === "camera" ? object.cameraPathOrigin : object.targetPathOrigin;
     setPathDraft({ objectId, kind, origin: savedOrigin ?? getCameraPathOrigin(object, kind, currentTime), points: (kind === "camera" ? object.cameraPath : object.targetPath) ?? [], redo: [] });
     setShowPath(true);
@@ -309,6 +341,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
   const openCameraPresets = (objectId: string) => {
     setSelectedId(objectId);
+    setActiveCameraId(objectId);
     setCameraPresetCameraId(objectId);
     setPreviewOpen(true);
     setPlaying(false);
@@ -349,6 +382,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     setDuration((current) => Math.max(current, cameraPresetResult.end));
     setCurrentTime(cameraPresetDraft.start);
     setSelectedId(cameraPresetCamera.id);
+    setActiveCameraId(cameraPresetCamera.id);
     setCameraPresetDraft(null);
     setToast(`已添加运镜：${cameraPresetDraft.preset.name}`);
   };
@@ -680,7 +714,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       id: `${type}-${Date.now()}`,
       type,
       name: name ?? (type === "camera" ? `机位 ${count}` : type === "character" ? `角色 ${count}` : `物体 ${count}`),
-      position: groundPosition ? [groundPosition[0], type === "camera" ? 1.6 : 0, groundPosition[2]] : [type === "camera" ? 0 : (count - 1) * 1.5, type === "camera" ? 1.6 : 0, type === "camera" ? 4 : 0],
+      position: groundPosition ? [groundPosition[0], type === "camera" ? Math.max(1.6, groundPosition[1]) : groundPosition[1], groundPosition[2]] : [type === "camera" ? 0 : (count - 1) * 1.5, type === "camera" ? 1.6 : 0, type === "camera" ? 4 : 0],
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
       locked: false,
@@ -690,6 +724,46 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     setSelectedId(object.id);
     if (type === "character") setHideEmpty(false);
     setDirty(true);
+  };
+
+  const addCamera = (name: string, view: DirectorView) => {
+    const object: StageObject = { id: `camera-${crypto.randomUUID()}`, type: "camera", name, ...view, rotation: [0, 0, 0], scale: [1, 1, 1], locked: false };
+    setObjects((current) => [...current, object]);
+    setSelectedId(object.id);
+    setActiveCameraId(object.id);
+    setPreviewOpen(true);
+    setCameraShot(null);
+    setPendingAsset(null);
+    setDirty(true);
+  };
+
+  const beginAddAsset = (type: StageObject["type"], name: string) => {
+    setPathDraft(null);
+    setCameraPresetDraft(null);
+    setCameraShot(null);
+    setPendingAsset(null);
+    if (type !== "camera") {
+      setPendingAsset({ type, name });
+    } else if (name === "机位" || name === "当前视角") {
+      addCamera(`机位 ${objects.filter((object) => object.type === "camera").length + 1}`, directorView.current);
+    } else {
+      setCameraShot(name);
+      setSelectedId("");
+      setToast("请选择要拍摄的角色或物体，再确认添加机位");
+    }
+  };
+
+  const selectObject = (id: string) => {
+    const object = objects.find((item) => item.id === id);
+    if (cameraShot && object?.type === "camera") return;
+    setSelectedId(id);
+    if (object?.type === "camera") setActiveCameraId(id);
+  };
+
+  const confirmCameraShot = () => {
+    if (!cameraShot || !selectedObject || selectedObject.type === "camera") return;
+    const subject = { ...selectedObject, position: selectedObject.type === "character" ? getCharacterPosition(selectedObject, currentTime) : selectedObject.position };
+    addCamera(cameraShot, getSubjectCameraView(subject, cameraShot));
   };
 
   const importModel = (file: File, type: "character" | "prop") => {
@@ -719,6 +793,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     const copy = { ...selectedObject, id: `${selectedObject.type}-${Date.now()}`, name: `${selectedObject.name} 副本`, locked: false };
     setObjects((current) => [...current, copy]);
     setSelectedId(copy.id);
+    if (copy.type === "camera") setActiveCameraId(copy.id);
     setObjectMenuOpen(false);
     setDirty(true);
   };
@@ -846,7 +921,8 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       settings={settings}
       objects={sceneObjects}
       selectedId={cameraPresetDraft && cameraPresetDraft.step !== 3 ? "" : selectedId}
-      tool={tool}
+      tool={cameraShot ? "select" : tool}
+      onViewChange={(view) => { directorView.current = view; }}
       playing={playing}
       currentTime={sceneTime}
       resetKey={resetKey}
@@ -864,7 +940,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
         onAngleChange: (angle) => updateCameraPreset({ angle }),
       } : null}
       showPath={showPath}
-      onSelect={cameraPresetDraft ? undefined : setSelectedId}
+      onSelect={cameraPresetDraft ? undefined : selectObject}
       onTransform={transformObject}
       onAddAction={setActionObjectId}
       onStartPath={startPath}
@@ -895,7 +971,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
           <span className="ml-auto text-white/35">{items.length}</span>
         </button>
         {expanded[type] && items.map((object) => (
-          <div key={object.id} role="button" tabIndex={0} onClick={() => setSelectedId(object.id)} onKeyDown={(event) => event.key === "Enter" && setSelectedId(object.id)} className={`group flex h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-xs ${selectedId === object.id ? "bg-white/8 text-white" : "text-white/50 hover:bg-white/5"}`}>
+          <div key={object.id} role="button" tabIndex={0} aria-label={`选择对象 ${object.name}`} aria-pressed={selectedId === object.id} onClick={() => selectObject(object.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectObject(object.id); } }} className={`group flex h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-xs ${selectedId === object.id ? "bg-white/8 text-white" : "text-white/50 hover:bg-white/5"}`}>
             <ChevronRight size={11} className="text-white/25" />
             {type === "camera" ? <Camera size={13} /> : <Box size={13} />}
             <span className="truncate">{object.name}</span>
@@ -903,7 +979,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
               <IconButton label={object.locked ? "解锁对象" : "锁定对象"} className="size-6 opacity-0 group-hover:opacity-100" onClick={() => updateObject(object.id, { ...object, locked: !object.locked })}>
                 {object.locked ? <Lock size={12} className="opacity-100" /> : <Unlock size={12} />}
               </IconButton>
-              <IconButton label={`聚焦选中对象 ${object.name}`} className="size-6 opacity-0 group-hover:opacity-100" onClick={() => { setSelectedId(object.id); setFocusKey((key) => key + 1); }}>
+              <IconButton label={`聚焦选中对象 ${object.name}`} className="size-6 opacity-0 group-hover:opacity-100" onClick={() => { selectObject(object.id); setFocusKey((key) => key + 1); }}>
                 <Focus size={12} />
               </IconButton>
             </div>
@@ -931,6 +1007,40 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
+  const closePreview = () => {
+    setPreviewOpen(false);
+    setSplitPreview(false);
+    setCameraMenuOpen(false);
+  };
+  const toggleSplitPreview = () => {
+    setSplitPreview((split) => !split);
+    setCameraMenuOpen(false);
+  };
+  const startPreviewDrag = (event: ReactPointerEvent<HTMLButtonElement>, kind: "move" | "resize") => {
+    if (splitPreview || !previewRef.current) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const preview = previewRef.current;
+    previewDrag.current = { kind, x: event.clientX, y: event.clientY, left: preview.offsetLeft, top: preview.offsetTop, width: previewSize };
+  };
+  const updatePreviewDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = previewDrag.current;
+    const viewport = previewRef.current?.parentElement;
+    if (!drag || !viewport) return;
+    if (drag.kind === "resize") {
+      const maxWidth = Math.min(640, drag.left + drag.width - 12, (viewport.clientHeight - drag.top - 12) / 0.59);
+      const width = Math.max(Math.min(240, maxWidth), Math.min(drag.width + drag.x - event.clientX, maxWidth));
+      setPreviewSize(width);
+      setPreviewPosition({ left: drag.left + drag.width - width, top: drag.top });
+    } else {
+      setPreviewPosition({ left: Math.max(12, Math.min(viewport.clientWidth - drag.width - 12, drag.left + event.clientX - drag.x)), top: Math.max(12, Math.min(viewport.clientHeight - drag.width * 0.59 - 12, drag.top + event.clientY - drag.y)) });
+    }
+  };
+  const stopPreviewDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    previewDrag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
   return (
     <main className="flex h-full min-h-[560px] w-full flex-col overflow-hidden bg-[#111] text-white select-none">
       <header className="relative z-30 flex h-13 shrink-0 items-center border-b border-white/5 bg-[#1b1b1b] px-3">
@@ -948,8 +1058,23 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1">
-        {assetsOpen && <AssetPanel onClose={() => { setAssetsOpen(false); setPendingAsset(null); }} onAdd={(type, name) => setPendingAsset({ type, name })} onImport={importModel} onEnvironment={(environment) => { const presets: Record<string, Partial<StageSettings>> = { 影棚: { backgroundColor: "#171717", groundColor: "#242424", environment }, 城市: { backgroundColor: "#202833", groundColor: "#30343a", environment }, 自然: { backgroundColor: "#26322d", groundColor: "#303b32", environment }, 纯黑: { backgroundColor: "#000000", groundColor: "#080808", environment } }; updateSettings(presets[environment]); }} />}
-        <section aria-label="3D viewport" className="relative min-w-0 flex-1 overflow-hidden">
+        {assetsOpen && <AssetPanel onClose={() => { setAssetsOpen(false); setPendingAsset(null); }} onAdd={beginAddAsset} onImport={importModel} onEnvironment={(environment) => { const presets: Record<string, Partial<StageSettings>> = { 影棚: { backgroundColor: "#171717", groundColor: "#242424", environment }, 城市: { backgroundColor: "#202833", groundColor: "#30343a", environment }, 自然: { backgroundColor: "#26322d", groundColor: "#303b32", environment }, 纯黑: { backgroundColor: "#000000", groundColor: "#080808", environment } }; updateSettings(presets[environment]); }} />}
+        <section key="stage-viewport" ref={viewportRef} aria-label="3D viewport" className="relative min-w-0 flex-1 overflow-hidden"
+          onDragOver={(event) => { if (event.dataTransfer.types.includes(STAGE_ASSET_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+          onDrop={(event) => {
+            const asset = readDraggedAsset(event.dataTransfer.getData(STAGE_ASSET_MIME));
+            if (!asset) return;
+            event.preventDefault();
+            if (asset.type === "camera") { beginAddAsset(asset.type, asset.name); return; }
+            const rect = event.currentTarget.getBoundingClientRect();
+            const point = getAssetDropPosition(directorView.current, rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top);
+            if (!point) { setToast("请将素材拖到画布地面上"); return; }
+            setPendingAsset(null);
+            setCameraShot(null);
+            setPathDraft(null);
+            setCameraPresetDraft(null);
+            addObject(asset.type, asset.name, point);
+          }}>
           <div className="absolute inset-0">{scene}</div>
           {cameraPresetDraft && <CameraPresetWizard draft={cameraPresetDraft} onChange={updateCameraPreset} onClose={() => setCameraPresetDraft(null)} onApply={applyCameraPreset} />}
 
@@ -965,17 +1090,22 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
           {pendingAsset && <div className="absolute left-1/2 top-4 z-40 flex min-w-[320px] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Focus size={22} className="text-white/75" /><div><div className="text-xs font-medium">放置 {pendingAsset.name}</div><div className="mt-1 text-[10px] text-white/40">点击地面放置对象</div></div><button type="button" aria-label="取消放置" onClick={() => setPendingAsset(null)} className="ml-auto flex items-center gap-1 rounded-md border border-white/10 px-3 py-2 text-xs text-white/65 hover:bg-white/8"><X size={13} />取消</button></div>}
 
+          {cameraShot && <div className="absolute left-1/2 top-4 z-40 flex w-[min(680px,calc(100%-140px))] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Focus size={20} /><span className="min-w-0 flex-1 text-xs">{selectedObject && selectedObject.type !== "camera" ? `${cameraShot} · ${selectedObject.name}` : "点击要拍摄的角色或物体"}</span><button type="button" aria-label="取消添加机位" onClick={() => setCameraShot(null)} className="rounded-md border border-white/10 px-3 py-2 text-xs text-white/65">取消</button><button type="button" aria-label="确认添加机位" disabled={!selectedObject || selectedObject.type === "camera"} onClick={confirmCameraShot} className="rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25">确认</button></div>}
+
           {pathDraft && <div className="absolute left-1/2 top-4 z-40 flex w-[min(760px,calc(100%-180px))] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Route size={20} className="shrink-0 text-white/70" /><span className="min-w-0 flex-1 truncate text-xs text-white/65">已添加 {pathDraft.points.length} 个点 · 按住地面定点，向上拖动设置高度</span><IconButton label="显示或隐藏路径" active={showPath} onClick={() => setShowPath((visible) => !visible)}><Eye size={15} /></IconButton><IconButton label="撤销路径点" disabled={!pathDraft.points.length} onClick={() => setPathDraft((current) => { if (!current?.points.length) return current; const point = current.points[current.points.length - 1]; return { ...current, points: current.points.slice(0, -1), redo: [...current.redo, point] }; })}><Undo2 size={15} /></IconButton><IconButton label="重做路径点" disabled={!pathDraft.redo.length} onClick={() => setPathDraft((current) => { if (!current?.redo.length) return current; const point = current.redo[current.redo.length - 1]; return { ...current, points: [...current.points, point], redo: current.redo.slice(0, -1) }; })}><Redo2 size={15} /></IconButton><button type="button" className="flex items-center gap-1 rounded-md border border-white/10 px-3 py-2 text-xs text-white/60 hover:bg-white/8" onClick={() => { setPathDraft(null); setPathActionOpen(false); setFreeCameraMovement(false); }}><X size={13} />取消</button><button type="button" disabled={pathDraft.points.length < (pathDraft.kind === "character" ? 2 : 1)} className="flex items-center gap-1 rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => pathDraft.kind === "character" ? setPathActionOpen(true) : finishCameraPath()}><Check size={13} />完成</button></div>}
 
           {viewMenuOpen && <div className="absolute left-16 top-[290px] z-30 w-40 rounded-lg border border-white/10 bg-[#252525] p-2 shadow-xl"><Toggle label="显示网格" checked={settings.showGrid} onChange={(showGrid) => updateSettings({ showGrid })} /><Toggle label="显示地面" checked={settings.showGround} onChange={(showGround) => updateSettings({ showGround })} /><button type="button" className="mt-1 w-full rounded-md px-2 py-2 text-left text-xs text-white/55 hover:bg-white/8" onClick={() => { setResetKey((key) => key + 1); setViewMenuOpen(false); }}>重置导演视角</button></div>}
 
-          {previewOpen ? <div className={`absolute z-10 overflow-hidden rounded-xl border border-white/20 bg-black shadow-xl transition-all ${splitPreview ? "bottom-4 right-4 top-4" : "right-4 top-4"}`} style={splitPreview ? { width: "42%" } : { width: previewSize, height: previewSize * 0.59 }}>
-            <div className="absolute inset-0"><StageScene settings={settings} objects={cameraPresetDraft ? cameraPresetObjects : objects} selectedId={selectedId} tool={tool} preview playing={playing} currentTime={cameraPresetDraft?.step === 3 ? cameraPresetTime : cameraPresetDraft?.start ?? currentTime} /></div>
-            <div className="absolute left-3 top-3 flex h-8 items-center gap-2 rounded-md border border-white/10 bg-[#202020]/90 px-2 text-xs"><MoreHorizontal size={14} className="text-white/40" /><Aperture size={13} /><span>机位</span><ChevronDown size={12} className="text-white/40" /></div>
-            <IconButton label="收起机位预览" className="absolute right-3 top-3 bg-[#202020]/90" onClick={() => setPreviewOpen(false)}><ChevronDown size={15} /></IconButton>
-            <button type="button" onClick={() => setSplitPreview((split) => !split)} className="absolute bottom-3 right-3 flex items-center gap-1 text-[10px] text-white/45 hover:text-white">分屏预览<Maximize2 size={11} /></button>
-            <span className="absolute bottom-3 left-3 text-lg text-white/55">L</span>
-            {!splitPreview && <Slider aria-label="拖动调整预览大小" min={240} max={480} value={previewSize} showValue={false} showLimits={false} onValueChange={setPreviewSize} className="absolute bottom-1 left-1/2 w-20 -translate-x-1/2" />}
+          {previewOpen ? <div ref={previewRef} data-testid="camera-preview" className={`absolute z-[35] overflow-hidden rounded-xl border border-white/20 bg-black shadow-xl ${splitPreview ? "bottom-4 right-4 top-4" : ""}`} style={splitPreview ? { width: "42%" } : { ...(previewPosition ?? { right: 16, top: 16 }), width: previewSize, height: previewSize * 0.59 }}>
+            <div className="absolute inset-0"><StageScene settings={settings} objects={cameraPresetDraft ? cameraPresetObjects : objects} selectedId={cameraPresetDraft?.cameraId ?? previewCamera?.id ?? ""} tool={tool} preview playing={playing} currentTime={cameraPresetDraft?.step === 3 ? cameraPresetTime : cameraPresetDraft?.start ?? currentTime} /></div>
+            <div className="absolute left-3 top-3 z-10 flex h-8 items-center rounded-md border border-white/10 bg-[#202020]/90 text-xs">
+              <button type="button" aria-label="拖动机位预览" disabled={splitPreview} className="flex h-full touch-none items-center px-2 text-white/40 cursor-grab disabled:cursor-default" onPointerDown={(event) => startPreviewDrag(event, "move")} onPointerMove={updatePreviewDrag} onPointerUp={stopPreviewDrag} onPointerCancel={stopPreviewDrag}><MoreHorizontal size={14} /></button>
+              <button type="button" aria-label="选择预览机位" aria-expanded={cameraMenuOpen} onClick={() => setCameraMenuOpen((open) => !open)} className="flex h-full items-center gap-2 pr-2"><Aperture size={13} /><span className="max-w-32 truncate">{previewCamera?.name ?? "无机位"}</span><ChevronDown size={12} className="text-white/40" /></button>
+            </div>
+            {cameraMenuOpen && <div role="menu" aria-label="预览机位" className="absolute left-3 top-12 z-20 min-w-40 rounded-lg border border-white/10 bg-[#252525] p-1 shadow-xl">{objects.filter((object) => object.type === "camera").map((object) => <button type="button" role="menuitemradio" aria-checked={previewCamera?.id === object.id} key={object.id} onClick={() => { selectObject(object.id); setCameraMenuOpen(false); }} className="flex w-full items-center justify-between gap-3 rounded px-2 py-2 text-left text-xs hover:bg-white/10">{object.name}{previewCamera?.id === object.id && <Check size={12} />}</button>)}<button type="button" role="menuitem" onClick={() => { beginAddAsset("camera", "当前视角"); setCameraMenuOpen(false); }} className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-white/60 hover:bg-white/10"><Plus size={12} />添加当前视角</button></div>}
+            <IconButton label="收起机位预览" className="absolute right-3 top-3 z-10 bg-[#202020]/90" onClick={closePreview}><ChevronDown size={15} /></IconButton>
+            <button type="button" aria-label={splitPreview ? "退出分屏" : "分屏预览"} aria-pressed={splitPreview} onClick={toggleSplitPreview} className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded bg-black/30 px-2 py-1 text-[10px] text-white/70 hover:text-white">{splitPreview ? "退出分屏" : "分屏预览"}<Maximize2 size={11} /></button>
+            {!splitPreview && <><button type="button" aria-label="拖拽调整机位预览大小" className="absolute bottom-2 left-2 z-10 grid size-6 touch-none place-items-center cursor-nesw-resize" onPointerDown={(event) => startPreviewDrag(event, "resize")} onPointerMove={updatePreviewDrag} onPointerUp={stopPreviewDrag} onPointerCancel={stopPreviewDrag}><span className="size-3 border-b-2 border-l-2 border-white/55" /></button><Slider aria-label="拖动调整预览大小" min={240} max={480} value={previewSize} showValue={false} showLimits={false} onValueChange={setPreviewSize} className="absolute bottom-1 left-1/2 z-10 w-20 -translate-x-1/2" /></>}
           </div> : <button type="button" className="absolute right-4 top-4 z-10 flex items-center gap-2 rounded-lg border border-white/10 bg-[#202020] px-3 py-2 text-xs text-white/60" onClick={() => setPreviewOpen(true)}><Aperture size={14} />机位预览</button>}
 
           <div className="absolute bottom-5 left-1/2 z-30 -translate-x-1/2"><button type="button" className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#202020]/90 px-4 py-2 text-xs text-white/70" onClick={() => setResetKey((key) => key + 1)}><Aperture size={14} />导演视角<ChevronDown size={12} /></button></div>
@@ -1029,7 +1159,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
           onFrameRateChange={setFrameRate}
           onZoomChange={setTimelineZoom}
           onCaptureShot={captureShot}
-          onCameraSelect={(id) => { setSelectedId(id); setRightPanel(true); }}
+          onCameraSelect={(id) => { selectObject(id); setRightPanel(true); }}
           onCharacterSelect={(id) => { setSelectedId(id); setRightPanel(true); }}
           onCharacterAction={setActionObjectId}
           onCharacterPath={(id) => startPath(id)}
@@ -1054,7 +1184,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       {shortcutsOpen && <StageModal title="快捷键" onClose={() => setShortcutsOpen(false)}><div className="space-y-1">{[...TOOL_ITEMS.map((item) => [item.label, item.key]), ["落到地面", "G"], ["播放 / 暂停", "Space"]].map(([label, key]) => <div key={label} className="flex items-center justify-between border-b border-white/5 py-3 text-xs text-white/55"><span>{label}</span><kbd className="rounded border border-white/10 bg-black/20 px-2 py-1 text-white/75">{key}</kbd></div>)}</div></StageModal>}
       {exporting && <div role="dialog" aria-label="正在导出几何预演" className="fixed inset-0 z-[80] flex flex-col items-center justify-center gap-4 bg-black/85">
         <div className="aspect-video w-[min(80vw,1280px)] overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl">
-          <StageScene canvasClassName="stage-export-canvas" settings={settings} objects={objects} selectedId={selectedId} tool={tool} preview playing={playing} currentTime={currentTime} />
+          <StageScene canvasClassName="stage-export-canvas" settings={settings} objects={objects} selectedId={previewCamera?.id ?? ""} tool={tool} preview playing={playing} currentTime={currentTime} />
         </div>
         <div role="status" className="text-xs text-white/65">正在录制 {contentDuration.toFixed(2)} 秒几何预演，请保持当前页面打开…</div>
       </div>}

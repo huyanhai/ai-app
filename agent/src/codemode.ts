@@ -25,6 +25,7 @@ import { clip, endEvent, trackedCall, type ToolHost } from "./durable-tools.ts";
 
 export const LABEL = "运行脚本";
 export const VERB = "脚本";
+export const MAX_SCRIPT_DETAIL_CHARS = 20_000;
 
 /** 单次脚本的总时限（含工具调用）和虚拟机内存上限 */
 export const CODEMODE_LIMITS = { timeoutMs: 60_000, memoryLimitBytes: 128 << 20 };
@@ -83,11 +84,22 @@ export function createCodemode(
               .filter((o) => o.type === "text")
               .map((o) => o.text)
               .join(" ");
+            const scriptOutput = output
+              .filter((o) => o.type === "text")
+              .map((o) => o.text ?? "")
+              .join("\n");
             const calls = ((res.details as CodemodeToolDetails | undefined)?.calls ?? []).length;
             const summary = res.isError
               ? `脚本失败：${clip(oneLine(message), 80)}`
               : `脚本调用了 ${calls} 次工具`;
-            return { result: res as never, end: endEvent(call, !!res.isError, summary) };
+            return {
+              result: res as never,
+              end: {
+                ...endEvent(call, !!res.isError, summary),
+                script_output: clip(scriptOutput, MAX_SCRIPT_DETAIL_CHARS),
+                script_output_truncated: Array.from(scriptOutput).length > MAX_SCRIPT_DETAIL_CHARS,
+              },
+            };
           }),
       };
     }),

@@ -36,19 +36,19 @@ const CATEGORIES: { value: Category; label: string }[] = [
 ];
 
 const NODE_ICONS: Record<NodeType, React.ReactNode> = {
-  [NodeType.TextNode]: <Type size={22} />,
-  [NodeType.ImageNode]: <Image size={22} />,
-  [NodeType.VideoNode]: <Video size={22} />,
-  [NodeType.AudioNode]: <AudioLines size={22} />,
-  [NodeType.TimelineNode]: <ListVideo size={22} />,
-  [NodeType.SubjectNode]: <ScanFace size={22} />,
-  [NodeType.CameraNode]: <Camera size={22} />,
-  [NodeType.PaletteNode]: <Paintbrush size={22} />,
-  [NodeType.StyleNode]: <Shapes size={22} />,
-  [NodeType.MovementNode]: <Video size={22} />,
-  [NodeType.StageNode]: <Box size={22} />,
-  [NodeType.ShotTableNode]: <Table2 size={22} />,
-  [NodeType.Group]: <LayoutGrid size={22} />,
+  [NodeType.TextNode]: <Type size={16} />,
+  [NodeType.ImageNode]: <Image size={16} />,
+  [NodeType.VideoNode]: <Video size={16} />,
+  [NodeType.AudioNode]: <AudioLines size={16} />,
+  [NodeType.TimelineNode]: <ListVideo size={16} />,
+  [NodeType.SubjectNode]: <ScanFace size={16} />,
+  [NodeType.CameraNode]: <Camera size={16} />,
+  [NodeType.PaletteNode]: <Paintbrush size={16} />,
+  [NodeType.StyleNode]: <Shapes size={16} />,
+  [NodeType.MovementNode]: <Video size={16} />,
+  [NodeType.StageNode]: <Box size={16} />,
+  [NodeType.ShotTableNode]: <Table2 size={16} />,
+  [NodeType.Group]: <LayoutGrid size={16} />,
 };
 
 const nodeTitle = (node: TAllNodes) => {
@@ -241,8 +241,8 @@ const CanvasNodePanel = ({
                 >
                   <span className="mb-2 flex items-center justify-between gap-3 text-xs">
                     <span className="flex items-center gap-1.5 text-white/55">
-                      {record.model || NODE_TYPE_LABEL[nodeType]}
                       {NODE_ICONS[nodeType]}
+                      {record.model || NODE_TYPE_LABEL[nodeType]}
                     </span>
                     <span className="text-white/30">{record.title}</span>
                   </span>

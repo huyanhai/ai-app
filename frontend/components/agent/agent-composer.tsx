@@ -2,7 +2,7 @@
 
 import type { Ref } from "react";
 import { motion } from "motion/react";
-import { ArrowUp, Check, ChevronDown, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Play, Square } from "lucide-react";
 import type { AgentModelDto } from "@/api/agent/type";
 import type { RefNode } from "@/lib/agent/selection-refs";
 import { attachmentBlockReason } from "@/lib/agent/attachments";
@@ -96,6 +96,8 @@ export function AgentComposer({
   text,
   onTextChange,
   onSend,
+  onRetry,
+  retryAvailable = false,
   onStop,
   busy,
   sending,
@@ -116,6 +118,8 @@ export function AgentComposer({
   text: string;
   onTextChange: (text: string) => void;
   onSend: (message: string) => void;
+  onRetry?: () => void;
+  retryAvailable?: boolean;
   onStop: () => void;
   busy: boolean;
   sending: boolean;
@@ -141,9 +145,11 @@ export function AgentComposer({
   const empty = !text.trim() && selection.length === 0;
   const stopMode = busy && empty;
   const blocked = attachmentBlockReason(attachments.items, vision);
-  const ready = !stopMode && !empty && !blocked && !sending;
-  const sendLabel = stopMode ? "停止" : (blocked ?? (busy ? "插话" : "发送"));
+  const retryMode = retryAvailable && empty && attachments.items.length === 0 && !busy;
+  const ready = !stopMode && ((!empty && !blocked) || retryMode) && !sending;
+  const sendLabel = stopMode ? "停止" : retryMode ? "重试上一轮" : (blocked ?? (busy ? "插话" : "发送"));
   const sendMessage = () => {
+    if (retryMode) { onRetry?.(); return; }
     const message = handle.current?.commitSelection() ?? text;
     if (ready) onSend(message);
   };
@@ -195,7 +201,7 @@ export function AgentComposer({
           title={`${sendLabel} · ${stopMode ? "Esc" : "Enter"}`}
           disabled={!stopMode && !ready}
           whileTap={{ scale: 0.94 }}
-          onClick={stopMode ? onStop : sendMessage}
+          onClick={stopMode ? onStop : retryMode ? onRetry : sendMessage}
           className={cn(
             "ml-0.5 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/40",
             ready || stopMode
@@ -207,6 +213,8 @@ export function AgentComposer({
             <Square className="size-3.5 fill-current" />
           ) : sending ? (
             <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          ) : retryMode ? (
+            <Play className="size-3.5 fill-current" />
           ) : (
             <ArrowUp className="size-4.5" />
           )}

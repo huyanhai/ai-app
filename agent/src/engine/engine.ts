@@ -34,7 +34,7 @@ import {
   serializeMessages,
   summaryMaxTokens,
 } from "../compaction.ts";
-import { createCodemode } from "../codemode.ts";
+import { createCodemode, MAX_SCRIPT_DETAIL_CHARS } from "../codemode.ts";
 import {
   TITLE_SYSTEM_PROMPT,
   buildTitlePrompt,
@@ -51,7 +51,7 @@ import {
   type GroupTool,
 } from "../activity-summary.ts";
 import { CARD_LIMITS } from "../card.ts";
-import { createToolsExtension, type ToolHost, type ToolRun } from "../durable-tools.ts";
+import { clip, createToolsExtension, type ToolHost, type ToolRun } from "../durable-tools.ts";
 import type { IdCodec } from "../ids.ts";
 import {
   PROVIDER_ID,
@@ -2362,11 +2362,19 @@ export class AgentEngine {
         return { content: "已达到本轮的步数上限，运行已暂停，等待用户继续。", terminate: true };
       }
       if (a.startedBefore.delete(call.id)) return undefined; // 续跑时被重放的工具：tool.start 重启前已经发过
+      const scriptCode = call.name === "codemode" && call.args && typeof call.args === "object" &&
+        typeof (call.args as { code?: unknown }).code === "string"
+        ? (call.args as { code: string }).code
+        : undefined;
       this.#emit(this.#ev(a), "tool.start", {
         id: call.id,
         name: call.name,
         label: call.label,
         verb: call.verb,
+        ...(scriptCode !== undefined && {
+          script_code: clip(scriptCode, MAX_SCRIPT_DETAIL_CHARS),
+          script_code_truncated: Array.from(scriptCode).length > MAX_SCRIPT_DETAIL_CHARS,
+        }),
         ...(call.parentId && { parent_id: call.parentId }),
       });
       return undefined;

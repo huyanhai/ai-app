@@ -9,6 +9,7 @@ import {
   getAgentModels,
   interjectAgentRun,
   renameAgentSession,
+  retryAgentRun,
   resumeAgentRun,
   startAgentRun,
   undoAgentRun,
@@ -160,6 +161,15 @@ export function useAgentController({
   }, [sessionId]);
 
   const activeRun = useMemo(() => activeRunId(state), [state.runs]);
+  const retryableRunId = useMemo(() => {
+    const lastUser = state.events.findLast(
+      (event) => event.type === "message.user" && event.data.steer !== true && !!event.run_id,
+    );
+    const runId = lastUser?.run_id;
+    return runId && ["failed", "timeout"].includes(state.runs[runId]?.status ?? "")
+      ? runId
+      : null;
+  }, [state.events, state.runs]);
   const timelineBase = useMemo(
     () => buildTimelineBase(state, sentContexts),
     [state.events, state.runs, state.approvals, sentContexts],
@@ -305,6 +315,25 @@ export function useAgentController({
     }
   }, []);
 
+  const retry = useCallback(async (runId: string) => {
+    if (
+      activeRun ||
+      sendingRef.current ||
+      !["failed", "timeout"].includes(state.runs[runId]?.status ?? "")
+    )
+      return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      useAgentStore.getState().ingestRun(await retryAgentRun(runId));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [activeRun, state.runs]);
+
   /** 撤销本轮；返回结果（成功）或 null */
   const undo = useCallback(async (runId: string) => {
     try {
@@ -396,6 +425,7 @@ export function useAgentController({
     cancelWatch,
     context,
     activeRun,
+    retryableRunId,
     busy: activeRun !== null,
     sending,
     opening,
@@ -410,6 +440,7 @@ export function useAgentController({
     send,
     stop,
     resume,
+    retry,
     decide,
     undo,
     rateRun,

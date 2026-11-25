@@ -315,6 +315,9 @@ export function createApiApp(o: ApiOptions): FastifyInstance {
         await service.resume(user(req), rid, validateBody(body(req), RESUME).add_budget),
       );
     });
+    app.post("/agent/runs/:rid/retry", async (req: Req, reply) =>
+      ok(reply, await service.retry(user(req), id(req, "rid")), 202),
+    );
     app.post("/agent/runs/:rid/undo", async (req: Req, reply) =>
       ok(reply, await service.undo(user(req), id(req, "rid"))),
     );

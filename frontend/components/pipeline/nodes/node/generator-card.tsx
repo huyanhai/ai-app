@@ -753,7 +753,7 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
                 }}
                 onEmptyStateChange={setIsEmpty}
                 placeholder={NODE_PROMPT_PLACEHOLDER[type]}
-                autoFocus={active}
+                autoFocus={false}
               />
             </div>
           </div>

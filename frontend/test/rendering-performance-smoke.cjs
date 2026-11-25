@@ -44,6 +44,16 @@ state = applyAgentEvent(state, event(5, 'message.done', { text: state.stream.tex
 assert.equal(buildTimeline(state).filter(item => item.type === 'assistant').at(-1).key, liveKey, 'persisting a reply preserves its React key');
 assert.equal(base.items.find(item => item === oldAssistant).text, '**历史回复**', 'streaming never mutates cached history');
 
+let scriptState = emptySession();
+for (const e of [
+  event(1, 'tool.start', { id: 'script-1', name: 'codemode', script_code: "return 'hello';", script_code_truncated: true }),
+  event(2, 'tool.end', { id: 'script-1', name: 'codemode', summary: '脚本调用了 0 次工具', is_error: false, script_output: 'hello' }),
+]) scriptState = applyAgentEvent(scriptState, e);
+const scriptTool = buildTimeline(scriptState).find(item => item.type === 'activity')?.tools[0];
+assert.equal(scriptTool.scriptCode, "return 'hello';", 'timeline retains executed script code');
+assert.equal(scriptTool.scriptCodeTruncated, true, 'timeline retains code truncation state');
+assert.equal(scriptTool.scriptOutput, 'hello', 'timeline retains script output');
+
 function componentSource(relative, name) {
   const filename = path.join(frontend, relative);
   const source = ts.createSourceFile(filename, fs.readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

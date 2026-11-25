@@ -30,6 +30,11 @@ export type ToolCall = {
   summary: string;
   /** 它涉及的节点，点击后定位 */
   nodeIds: string[];
+  /** codemode 的脚本源码与输出；旧事件和普通工具调用没有 */
+  scriptCode?: string;
+  scriptCodeTruncated?: boolean;
+  scriptOutput?: string;
+  scriptOutputTruncated?: boolean;
 };
 
 /** 消息流里的一项：已经按展示的样子排好，组件只管画 */
@@ -389,6 +394,8 @@ export function buildTimelineBase(
           runId,
           name: str(d.name),
           ...toolNames(d),
+          ...(typeof d.script_code === "string" && { scriptCode: d.script_code }),
+          ...(d.script_code_truncated === true && { scriptCodeTruncated: true }),
           status: "running",
           summary: "",
           nodeIds: [],
@@ -406,6 +413,8 @@ export function buildTimelineBase(
           status,
           summary: str(d.summary),
           nodeIds: strs(d.node_ids),
+          ...(typeof d.script_output === "string" && { scriptOutput: d.script_output }),
+          ...(d.script_output_truncated === true && { scriptOutputTruncated: true }),
         } as const;
         const at = toolAt.get(id);
         const prev = at === undefined ? undefined : items[at];

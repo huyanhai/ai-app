@@ -541,7 +541,7 @@ function StatusCard({
     title: item.title || STATUS_TEXT[item.status]?.title || "运行结束",
     hint: item.hint || STATUS_TEXT[item.status]?.hint || "",
   };
-  const canResume = ["interrupted", "step_limit", "timeout"].includes(
+  const canResume = ["interrupted", "step_limit"].includes(
     item.status,
   );
   const live = ctl.state.runs[item.runId];

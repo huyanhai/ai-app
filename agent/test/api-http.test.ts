@@ -117,6 +117,26 @@ test("运行的控制：取消、继续、插话、撤销、审批决定都走�
     },
   ));
 
+test("失败运行重试接口：POST /retry 在原会话创建新运行", () =>
+  withHttp(
+    {
+      turns: [
+        { error: { status: 502, message: "上游调用失败", type: "upstream_error" } },
+        { text: "已恢复" },
+      ],
+    },
+    async (h, e) => {
+      const started = await h.call("POST", `/agent/sessions/${enc(e.sessionId)}/runs`, {
+        message: "请重试",
+      });
+      await e.engine.idle();
+      const retried = await h.call("POST", `/agent/runs/${started.body.data.id}/retry`);
+      assert.deepEqual([retried.status, retried.body.data.status], [202, "queued"]);
+      await e.engine.idle();
+      assert.equal(e.store.getRun("1", codec.decodeDecimal(retried.body.data.id)!).status, "succeeded");
+    },
+  ));
+
 test("业务错误：错误码、HTTP 状态、文字原样；别人的资源 404；内部错误只说通用提示", () =>
   withHttp({ turns: [] }, async (h, e) => {
     const other = await h.call(

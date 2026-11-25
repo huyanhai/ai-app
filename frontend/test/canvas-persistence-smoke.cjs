@@ -23,7 +23,7 @@ async function main() {
   const { canvasHistoryApi, CanvasApiError, mergeAgentHistory } = load('../lib/canvas-history.ts', {
     process: { env: { NEXT_PUBLIC_API_BASE: 'http://local.test' } },
     fetch: async (url, init) => {
-      requests.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
+      requests.push({ url, body: init?.body ? JSON.parse(init.body) : undefined, keepalive: init?.keepalive });
       return { ok: true, json: async () => ({ success: true, revision: 5 }) };
     },
   });
@@ -33,6 +33,12 @@ async function main() {
   const current = { ...snapshot('current'), past, future, revision: 4 };
   await canvasHistoryApi.save('canvas-1', current, { past, future });
   assert.deepEqual(requests.at(-1).body, { ...snapshot('current'), revision: 4 }, 'Unchanged history must not be transferred');
+  assert.equal(requests.at(-1).keepalive, true, 'Small graph writes survive page navigation');
+  await canvasHistoryApi.save('canvas-1', {
+    ...snapshot('large'), past: [], future: [], revision: 5,
+    nodes: [{ id: 'large', data: { text: 'x'.repeat(61 * 1024) } }],
+  });
+  assert.equal(requests.at(-1).keepalive, false, 'Large graph writes avoid the browser keepalive body limit');
 
   const nextPast = [...past.slice(1), snapshot('current')];
   const next = { ...snapshot('new'), past: nextPast, future, revision: 4 };
@@ -101,6 +107,29 @@ async function main() {
     assert.ok(found, 'Locate the actual persistence callback');
     return found;
   };
+  const generationEffect = find((node) => ts.isCallExpression(node) &&
+    node.expression.getText(componentSource) === 'useEffect' &&
+    node.arguments[0]?.getText(componentSource).includes('canvas-generation-recorded'));
+  const generationEffectCode = ts.transpileModule(`const effect = ${generationEffect.arguments[0].getText(componentSource)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const generationListeners = new Map();
+  let generatedCanvasFlushes = 0;
+  const generationWindow = {
+    addEventListener: (name, listener) => generationListeners.set(name, listener),
+    removeEventListener: (name, listener) => {
+      if (generationListeners.get(name) === listener) generationListeners.delete(name);
+    },
+  };
+  const installGenerationEffect = new Function('window', 'flushAgentCanvas', `${generationEffectCode}\nreturn effect;`)(
+    generationWindow, () => { generatedCanvasFlushes += 1; return Promise.resolve(); },
+  );
+  const removeGenerationEffect = installGenerationEffect();
+  generationListeners.get('canvas-generation-recorded')();
+  assert.equal(generatedCanvasFlushes, 1, 'A saved generation immediately flushes its canvas graph');
+  removeGenerationEffect();
+  assert.equal(generationListeners.has('canvas-generation-recorded'), false, 'The generation listener is removed on cleanup');
+
   const callback = find((node) => ts.isVariableDeclaration(node) && node.name.getText(componentSource) === 'persistCanvas')
     .initializer.arguments[0];
   const compiled = ts.transpileModule(`const persist = ${callback.getText(componentSource)};`, {

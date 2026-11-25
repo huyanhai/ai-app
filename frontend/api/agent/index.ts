@@ -84,6 +84,11 @@ export const resumeAgentRun = (runId: string) =>
     method: "POST",
   });
 
+export const retryAgentRun = (runId: string) =>
+  agentRequest<AgentRunDto>(`/runs/${encodeURIComponent(runId)}/retry`, {
+    method: "POST",
+  });
+
 export const undoAgentRun = (runId: string) =>
   agentRequest<AgentUndoResult>(`/runs/${encodeURIComponent(runId)}/undo`, { method: "POST" });
 

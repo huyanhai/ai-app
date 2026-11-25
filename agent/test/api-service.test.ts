@@ -285,6 +285,54 @@ test("发起运行：指定模型必须在清单里（60002）；引用不合法
     },
   ));
 
+test("重试失败运行：同一会话新开一轮并复用原消息、附件、选择和模型", () =>
+  withApi(
+    {
+      turns: [
+        { error: { status: 502, message: "上游调用失败", type: "upstream_error" } },
+        { text: "重试成功" },
+      ],
+      models: [
+        { key: "deepseek", name: "DeepSeek", vision: true, context_window: 64000 },
+        { key: "claude", name: "Claude", vision: true, context_window: 200000 },
+      ],
+    },
+    async (api, e) => {
+      const first = await api.startRun("1", e.sessionId, {
+        message: "生成分镜 @[场景](node:scene-1)",
+        selection: ["scene-1"],
+        agent_model_key: "deepseek",
+        attachments: [{ asset_id: "asset-7" }],
+        budget_credits: 25,
+      });
+      await e.engine.idle();
+      assert.equal(e.run(dec(first.id)).status, "failed");
+
+      const retried = await api.retry("1", dec(first.id));
+      assert.equal(retried.session_id, enc(e.sessionId));
+      assert.equal(retried.status, "queued");
+      await e.engine.idle();
+
+      const messages = e.persisted("message.user");
+      const retriedMessage = messages.at(-1)!;
+      assert.deepEqual(
+        {
+          text: retriedMessage.text,
+          selection: retriedMessage.selection,
+          attachments: retriedMessage.attachments?.map((a: { asset_id: string }) => a.asset_id),
+        },
+        {
+          text: "生成分镜 @[场景](node:scene-1)",
+          selection: ["scene-1"],
+          attachments: ["asset-7"],
+        },
+      );
+      assert.equal(e.store.getSession("1", e.sessionId).modelKey, "deepseek");
+      assert.equal(e.run(dec(retried.id)).status, "succeeded");
+      await assert.rejects(api.retry("1", dec(retried.id)), code(60003));
+    },
+  ));
+
 test("发起运行：清单是空的 → 60002", () =>
   withApi({ turns: [], models: [] }, async (api, e) => {
     await assert.rejects(api.startRun("1", e.sessionId, { message: "你好" }), code(60002));

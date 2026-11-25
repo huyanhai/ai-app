@@ -307,6 +307,39 @@ export class AgentApiService {
     return runView(this.#o.codec, run);
   }
 
+  /** 失败时按原始用户输入在同一会话新开一轮；可恢复的运行应走 resume。 */
+  async retry(userId: string, runId: string): Promise<RunView> {
+    const run = this.#run(userId, runId);
+    if (run.status !== "failed" && run.status !== "timeout") throw Err.state();
+    const session = this.#session(userId, run.sessionId);
+    const source = this.#o.store.listRunEvents(runId).find((event) => {
+      if (event.type !== "message.user" || !event.payload || typeof event.payload !== "object")
+        return false;
+      return (event.payload as { steer?: unknown }).steer !== true;
+    });
+    if (!source || !source.payload || typeof source.payload !== "object") throw Err.state();
+    const data = source.payload as Record<string, unknown>;
+    if (typeof data.text !== "string" || !data.text.trim()) throw Err.state();
+    const attachments = Array.isArray(data.attachments)
+      ? data.attachments.flatMap((item) => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+          const assetId = (item as { asset_id?: unknown }).asset_id;
+          return typeof assetId === "string" && assetId ? [{ asset_id: assetId }] : [];
+        })
+      : [];
+    return this.startRun(userId, session.id, {
+      message: data.text,
+      mode: typeof data.mode === "string" ? data.mode : run.mode,
+      selection: Array.isArray(data.selection)
+        ? data.selection.filter((id): id is string => typeof id === "string")
+        : [],
+      agent_model_key: session.modelKey,
+      page_context: data.page_context,
+      attachments,
+      budget_credits: run.budgetCredits,
+    });
+  }
+
   async interject(
     userId: string,
     runId: string,

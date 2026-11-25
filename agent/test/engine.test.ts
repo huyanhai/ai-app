@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AgentError } from "../src/engine/errors.ts";
 import { decodeRunContext } from "../src/platform-client.ts";
+import { DECLS } from "./fake-go.ts";
 import { TOKEN, codec, withEngine } from "./engine-helpers.ts";
 
 test("一轮对话：发起 → 模型回答 → 成功；事件、用量、会话、版本、释放运行都对", () =>
@@ -184,6 +185,25 @@ test("工具回合：message.done 带工具调用 → tool.start → tool.end（
       assert.equal(e.run(r.id).status, "succeeded");
       // 第二次模型请求里有工具结果
       assert.match(JSON.stringify(e.go.modelRequests[1].body.messages), /1 个节点/);
+    },
+  ));
+
+test("脚本源码和输出写入工具事件，供时间线展开查看", () =>
+  withEngine(
+    {
+      turns: [
+        { tools: [{ id: "script-1", name: "codemode", args: { code: "return '脚本结果';" } }] },
+        { text: "完成" },
+      ],
+      setup: { tools: DECLS.map((decl) => ({ ...decl, scriptable: true })) },
+    },
+    async (e) => {
+      await e.start();
+      await e.engine.idle();
+      const start = e.persisted("tool.start").find((event) => event.name === "codemode");
+      const end = e.persisted("tool.end").find((event) => event.name === "codemode");
+      assert.equal(start?.script_code, "return '脚本结果';");
+      assert.match(String(end?.script_output), /脚本结果/);
     },
   ));
 

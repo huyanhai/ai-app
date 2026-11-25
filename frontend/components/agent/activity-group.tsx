@@ -23,8 +23,40 @@ export function ActivityGroup({ item }: { item: Activity }) {
 }
 
 function ToolRow({ tool }: { tool: ToolCall }) {
+  const [detailsOpen, setDetailsOpen] = useState(tool.status === "running" && tool.scriptCode !== undefined);
   const Icon = tool.status === "running" ? Loader2 : ICONS[toolIcon(tool)];
   const canLocate = tool.nodeIds.length > 0;
-  return <button type="button" disabled={!canLocate} onClick={() => focusAgentNodes(tool.nodeIds)} className={cn("group -ml-2 flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-500 outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40", canLocate && "hover:bg-zinc-100 hover:text-zinc-800")}><Icon className={cn("size-3.5 shrink-0", tool.status === "running" && "animate-spin", tool.status === "error" && "text-amber-600")} /><span className="shrink-0 font-medium text-zinc-700">{tool.label || tool.name}</span>{tool.summary && <span className="truncate">{tool.summary}</span>}{tool.status === "error" && <span className="ml-auto shrink-0 text-amber-600">失败</span>}{tool.status === "aborted" && <span className="ml-auto shrink-0">已中止</span>}{canLocate && <LocateFixed className="ml-auto size-3.5 shrink-0 opacity-0 group-hover:opacity-100" />}</button>;
+  const hasScriptDetails = tool.name === "codemode" && (tool.scriptCode !== undefined || tool.scriptOutput !== undefined);
+  return <div className="flex flex-col">
+    <div className="group -ml-2 flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-400">
+      <button
+        type="button"
+        disabled={!hasScriptDetails && !canLocate}
+        aria-expanded={hasScriptDetails ? detailsOpen : undefined}
+        onClick={() => hasScriptDetails ? setDetailsOpen((open) => !open) : focusAgentNodes(tool.nodeIds)}
+        className={cn("flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40", (hasScriptDetails || canLocate) && "hover:text-white")}
+      >
+        {hasScriptDetails && <ChevronRight className={cn("size-3 shrink-0 transition-transform", detailsOpen && "rotate-90")} />}
+        <Icon className={cn("size-3.5 shrink-0", tool.status === "running" && "animate-spin", tool.status === "error" && "text-amber-500")} />
+        <span className="shrink-0 font-medium text-zinc-200">{tool.label || tool.name}</span>
+        {tool.summary && <span className="truncate">{tool.summary}</span>}
+        {tool.status === "error" && <span className="ml-auto shrink-0 text-amber-500">失败</span>}
+        {tool.status === "aborted" && <span className="ml-auto shrink-0">已中止</span>}
+      </button>
+      {canLocate && <button type="button" aria-label="定位相关节点" onClick={() => focusAgentNodes(tool.nodeIds)} className="shrink-0 rounded p-0.5 opacity-0 outline-none hover:text-white focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500/40 group-hover:opacity-100"><LocateFixed className="size-3.5" /></button>}
+    </div>
+    {hasScriptDetails && detailsOpen && <div className="ml-5 mr-1 my-1 overflow-hidden rounded-lg border border-white/10 bg-black/25 text-zinc-300">
+      {tool.scriptCode !== undefined && <section>
+        <div className="border-b border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-500">JavaScript</div>
+        <pre className="agent-scroll max-h-72 overflow-auto whitespace-pre-wrap break-words p-2.5 font-mono text-[11px] leading-5">{tool.scriptCode || "（空脚本）"}</pre>
+        {tool.scriptCodeTruncated && <div className="border-t border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-500">脚本较长，已截断显示</div>}
+      </section>}
+      {tool.scriptOutput !== undefined && <section className={tool.scriptCode !== undefined ? "border-t border-white/10" : ""}>
+        <div className="border-b border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-500">输出</div>
+        <pre className="agent-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words p-2.5 font-mono text-[11px] leading-5">{tool.scriptOutput || "（无文本输出）"}</pre>
+        {tool.scriptOutputTruncated && <div className="border-t border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-500">输出较长，已截断显示</div>}
+      </section>}
+    </div>}
+  </div>;
 }
 

@@ -41,17 +41,17 @@ export const useGenerate = (
 ) => {
   const canvasId = useCanvasId();
   const editorRef = useRef<IEditorRef>(null);
-  // 同一节点再次发送时中止上一次未结束的会话
-  const abortRef = useRef<AbortController | null>(null);
+  // 切换工具栏当前节点时保留其它节点正在运行的请求。
+  const abortControllersRef = useRef(new Map<string, AbortController>());
   const optimizeAbortRef = useRef<AbortController | null>(null);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [optimizationError, setOptimizationError] = useState("");
-  const [isEmpty, setIsEmpty] = useState(
-    !(nodeData?.draftText ?? nodeData?.production?.prompt)?.trim(),
-  );
+  const legacyPrompt = nodeData && "text" in nodeData ? nodeData.text : "";
+  const initialPrompt = nodeData?.draftText || nodeData?.production?.prompt || legacyPrompt || "";
+  const [isEmpty, setIsEmpty] = useState(!initialPrompt.trim());
   useEffect(() => {
-    setIsEmpty(!(nodeData?.draftText ?? nodeData?.production?.prompt)?.trim());
-  }, [nodeId, nodeData?.draftText, nodeData?.production?.prompt]);
+    setIsEmpty(!initialPrompt.trim());
+  }, [nodeId, initialPrompt]);
   const imageEditorMode = usePipelineStore((state) =>
     state.imageEditor?.nodeId === nodeId && nodeType === NodeType.ImageNode
       ? state.imageEditor.mode
@@ -174,9 +174,10 @@ export const useGenerate = (
 
     editorRef.current?.clear();
     updateNodeData(nodeId, { draftText: "" });
-    abortRef.current?.abort();
+    abortControllersRef.current.get(nodeId)?.abort();
     const abortController = new AbortController();
-    abortRef.current = abortController;
+    abortControllersRef.current.set(nodeId, abortController);
+    const isCurrentRequest = () => abortControllersRef.current.get(nodeId) === abortController && !abortController.signal.aborted;
 
     let text = "";
     updateNodeData(nodeId, {
@@ -194,6 +195,7 @@ export const useGenerate = (
         }),
         abortController,
         cb: (event) => {
+          if (!isCurrentRequest()) return;
           if (event.type === "msg_chunk") {
             text += event.content as string;
             updateNodeData(nodeId, { text });
@@ -210,11 +212,15 @@ export const useGenerate = (
         },
       });
     } catch (err) {
-      if (abortController.signal.aborted) return;
+      if (!isCurrentRequest()) return;
       updateNodeData(nodeId, {
         status: ChunkStatus.FAILED,
         error: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (abortControllersRef.current.get(nodeId) === abortController) {
+        abortControllersRef.current.delete(nodeId);
+      }
     }
   }, [nodeData, textNodes, nodeId, updateNodeData]);
 
@@ -251,7 +257,7 @@ export const useGenerate = (
     }
 
     const editorMessages = (await editorRef.current?.getEditor()) ?? [];
-    const fallbackPrompt = (nodeData?.draftText ?? nodeData?.production?.prompt)?.trim();
+    const fallbackPrompt = initialPrompt.trim();
     const promptMessages = editorMessages.length
       ? editorMessages
       : fallbackPrompt
@@ -421,9 +427,10 @@ export const useGenerate = (
       return;
     }
 
-    abortRef.current?.abort();
+    abortControllersRef.current.get(nodeId)?.abort();
     const abortController = new AbortController();
-    abortRef.current = abortController;
+    abortControllersRef.current.set(nodeId, abortController);
+    const isCurrentRequest = () => abortControllersRef.current.get(nodeId) === abortController && !abortController.signal.aborted;
     const toolbox = nodeData?.config?.toolbox;
     const palettePrompt = !previzScope && toolbox?.palette
       ? typeof toolbox.palette === "string"
@@ -522,7 +529,7 @@ export const useGenerate = (
       }),
       abortController,
       cb: (data) => {
-        if (abortController.signal.aborted) return;
+        if (!isCurrentRequest()) return;
         if (data.type === "msg_chunk" && typeof data.content === "object" && "status" in data.content) {
           const { url, status, lastFrameUrl, lastFrameError } = data.content as IMediaData;
           updateNodeData(nodeId, { url, status });
@@ -554,20 +561,21 @@ export const useGenerate = (
         }
       },
     }).catch((error) => {
+      if (!isCurrentRequest()) return;
       updateNodeData(nodeId, {
         status: ChunkStatus.FAILED,
-        error: abortController.signal.aborted
-          ? "已停止生成"
-          : error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.message : String(error),
       });
     }).finally(() => {
-      if (abortRef.current === abortController) abortRef.current = null;
+      if (abortControllersRef.current.get(nodeId) === abortController) {
+        abortControllersRef.current.delete(nodeId);
+      }
     });
   }, [canvasId, nodeType, nodeData, textNodes, imageNodes, subjectNodes, videoNodes, stageNodes, nodes, getNode, nodeId, updateNodeData, chat, isImageEditing, isOutpainting, isUpscaling, previousContinuityEdge, previousContinuityNode, hasOutgoingContinuity]);
 
   const stop = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortControllersRef.current.get(nodeId)?.abort();
+    abortControllersRef.current.delete(nodeId);
     updateNodeData(nodeId, {
       status: ChunkStatus.FAILED,
       error: "已停止生成",

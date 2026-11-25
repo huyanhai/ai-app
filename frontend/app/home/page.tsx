@@ -149,7 +149,7 @@ export default function Home() {
             </div>
 
             {activeTab === "generate" ? <GenerationComposer onCreated={(job) => router.push(`/generation/${job.id}`)} className="mx-auto mt-10 w-full max-w-6xl" /> : <>
-            <div className="mt-9 flex items-end justify-between">
+            <div id="canvases" className="mt-9 scroll-mt-6 flex items-end justify-between">
               <div><h2 className="text-sm font-medium text-white/85">最近画布</h2><p className="mt-1 text-xs text-white/30">点击卡片继续上次创作</p></div>
               <span className="text-xs text-white/30">全部 {canvases.length}</span>
             </div>

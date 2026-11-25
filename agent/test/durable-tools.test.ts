@@ -840,6 +840,17 @@ test("codemode：脚本里调工具各自走平台（幂等键各不相同），
       const nested = e.h.begun.filter((b) => b.name === "canvas_get_state");
       assert.equal(nested.length, 2);
       for (const n of nested) assert.equal(n.parentId, "call_s", "嵌套调用带外层调用的 id");
+      assert.equal(
+        e.h.begun.find((b) => b.name === "codemode")?.args &&
+          (e.h.begun.find((b) => b.name === "codemode")?.args as { code?: string }).code,
+        "const a = await tools.canvas_get_state({}); const b = await tools.canvas_get_state({}); return 'ok';",
+        "脚本调用保留可供时间线显示的源码",
+      );
+      assert.match(
+        String(e.h.ended.find((x) => x.call.name === "codemode")?.event.script_output),
+        /\bok\b/,
+        "脚本调用在结束事件中保留输出",
+      );
       assert.equal(e.h.begun.filter((b) => b.name === "codemode").length, 1);
       // 宿主按「没有 parentId 才计步数」，所以这里只有外层那一次是一步
       assert.equal(e.h.ended.filter((x) => !x.call.parentId).length, 1);

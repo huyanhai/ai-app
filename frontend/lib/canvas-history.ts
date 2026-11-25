@@ -150,9 +150,11 @@ export const canvasHistoryApi = {
       }
       : { past, future, ...(previousHistory === null ? { preserveAgentHistory: true } : {}) };
     const externalized = await externalizeAssets({ ...graph, ...history });
+    const body = JSON.stringify(externalized);
     return request<{ success: boolean; revision?: number; agentHistory?: CanvasSnapshot[] }>(`/${canvasId}`, {
       method: "PUT",
-      body: JSON.stringify(externalized),
+      body,
+      keepalive: new TextEncoder().encode(body).byteLength <= 60 * 1024,
     });
   },
   saveViewport: (canvasId: string, viewport: Viewport) => request<{ success: boolean }>(`/${canvasId}/viewport`, {

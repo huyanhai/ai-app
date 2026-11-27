@@ -63,7 +63,7 @@ async function checkParallelGeneration() {
   const requests = [];
   const refs = [];
   let refIndex = 0;
-  let generationRecords = 0;
+  const generationRecords = [];
   const requireMock = (name) => {
     if (name === 'react') return {
       useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(),
@@ -91,7 +91,7 @@ async function checkParallelGeneration() {
     if (name.endsWith('/image/presets')) return { getImagePreset: () => undefined };
     if (name === '../constants') return { SOURCE_HANDLE: 'source-anchor', TARGET_HANDLE: 'target-anchor' };
     if (name === '@/lib/canvas-history') return { canvasHistoryApi: {
-      recordGeneration: async () => { generationRecords += 1; }, ensureMp4: async (url) => url,
+      recordGeneration: async (canvasId, record) => { generationRecords.push({ canvasId, record }); }, ensureMp4: async (url) => url,
     } };
     if (name === '@/components/stage/reference') return { readStageReference: () => { throw Error('unexpected stage'); } };
     if (name === '@/components/pipeline/canvas-workspace-context') return { useCanvasId: () => 'parallel-fixture' };
@@ -132,10 +132,27 @@ async function checkParallelGeneration() {
   assert.equal(videoRequest.options.abortController.signal.aborted, false, 'Retry leaves other nodes active');
   imageRequest.options.cb({ type: 'msg_chunk', content: { status: 'success', url: 'image:stale' } });
   assert.equal(nodes.find((item) => item.id === 'image').data.url, undefined, 'A stale response cannot overwrite the replacement node state');
-  assert.equal(generationRecords, 0, 'A stale response is not recorded as a generation');
+  assert.equal(generationRecords.length, 0, 'A stale response is not recorded as a generation');
   imageRequest.reject(new Error('superseded'));
   await Promise.resolve();
   await Promise.resolve();
+
+  const replacementRequest = requests[3];
+  replacementRequest.options.cb({ type: 'msg_chunk', content: { status: 'processing', url: '', urls: ['image:partial'] } });
+  assert.equal(generationRecords.length, 0, 'Incomplete batch outputs must not enter result history');
+  const batchResult = { type: 'msg_chunk', content: {
+    status: 'success', url: 'image:primary',
+    urls: ['image:primary', 'image:second', 'image:third', 'image:second', ''],
+  } };
+  replacementRequest.options.cb(batchResult);
+  assert.equal(nodes.find((item) => item.id === 'image').data.url, 'image:primary', 'A batch keeps its primary result selected');
+  assert.deepEqual(generationRecords.map(({ record }) => record.url), ['image:primary', 'image:second', 'image:third'],
+    'Every distinct successful batch output is recorded, including the primary exactly once');
+  assert.ok(generationRecords.every(({ canvasId, record }) =>
+    canvasId === 'parallel-fixture' && record.nodeId === 'image' && record.nodeType === Type.ImageNode && record.model === 'offline-model'),
+  'All batch history records stay associated with the generating canvas, node and model');
+  replacementRequest.options.cb(batchResult);
+  assert.equal(generationRecords.length, 3, 'Repeated terminal SSE events must not duplicate the batch history');
 
   replacementHook.stop();
   assert.equal(requests[3].options.abortController.signal.aborted, true, 'A stale finally cannot remove the replacement controller');
@@ -177,5 +194,5 @@ const images = (r) => r.message.filter(m => m.type === 'image_url').map(m => m.i
   assert.equal(continuity.config.firstFrameUrl, 'image:tail');
   assert.equal(images(continuity).length, 0);
   await checkParallelGeneration();
-  console.log('Previz submit hook smoke passed: subject images, labels, URL dedup, inline dedup, style metadata, video ordering, scene and continuity isolation');
+  console.log('Previz submit hook smoke passed: references, continuity isolation, parallel requests and deduplicated batch output history');
 })().catch(error => { console.error(error); process.exitCode = 1; });

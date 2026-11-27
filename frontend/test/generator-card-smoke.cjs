@@ -54,6 +54,11 @@ const b = { id: 'b', data: { draftText: '北极熊 B', draftState: 'rich-state-b
 const initial = (node) => ({ id: node.id, data: node.data, initialPrompt: node.data.draftText, legacyPrompt: '', superjson });
 assert.equal(evaluate(attribute('initialState'), initial(b)), 'rich-state-b');
 assert.notEqual(evaluate(attribute('key'), initial(a)), evaluate(attribute('key'), initial(b)), 'Each node gets its own editor state');
+const initialPrompt = descendants(component, (node) => ts.isVariableDeclaration(node)
+  && node.name.getText(source) === 'initialPrompt')[0].initializer;
+assert.equal(evaluate(initialPrompt, {
+  data: { draftText: '', production: { prompt: '原始提示词' } }, legacyPrompt: '原始提示词',
+}), '', 'Clearing the full draft must not restore the submitted prompt');
 
 let nodes = [a, b];
 const callbacks = {

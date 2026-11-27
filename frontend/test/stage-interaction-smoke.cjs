@@ -81,13 +81,13 @@ assert.deepEqual(subject, originalSubject, 'Shot framing never mutates its subje
 const stage = parse('components/stage/director-stage.tsx');
 const state = {
   objects: [object('camera-a', 'camera'), object('subject', 'character'), object('prop')],
-  selectedId: '', activeCameraId: 'camera-a', cameraShot: null, pendingAsset: null,
+  selectedId: '', activeCameraId: 'camera-a', storyboardPreview: true, cameraShot: null, pendingAsset: null,
   pathDraft: { points: [] }, cameraPresetDraft: {}, previewOpen: false, splitPreview: false, cameraMenuOpen: true, dirty: false, currentTime: 2,
   directorView: { current: view }, crypto: { randomUUID: (() => { let id = 0; return () => `test-${++id}`; })() },
   getSubjectCameraView, getCharacterPosition: () => [3, 0, 4],
   get selectedObject() { return this.objects.find(item => item.id === this.selectedId); },
 };
-for (const key of ['objects', 'selectedId', 'activeCameraId', 'cameraShot', 'pendingAsset', 'pathDraft', 'cameraPresetDraft', 'previewOpen', 'splitPreview', 'cameraMenuOpen', 'dirty', 'toast']) {
+for (const key of ['objects', 'selectedId', 'activeCameraId', 'cameraShot', 'pendingAsset', 'pathDraft', 'cameraPresetDraft', 'previewOpen', 'splitPreview', 'cameraMenuOpen', 'dirty', 'toast', 'storyboardPreview']) {
   state[`set${key[0].toUpperCase()}${key.slice(1)}`] = value => { state[key] = typeof value === 'function' ? value(state[key]) : value; };
 }
 const actions = callbacks(stage, 'DirectorStage', ['addCamera', 'beginAddAsset', 'selectObject', 'confirmCameraShot', 'closePreview', 'toggleSplitPreview'], state);
@@ -160,11 +160,35 @@ const exportScene = descendants(stage, node => ts.isJsxSelfClosingElement(node) 
   && node.attributes.properties.some(attribute => attribute.name?.getText(stage) === 'canvasClassName'
     && ts.isStringLiteral(attribute.initializer) && attribute.initializer.text === 'stage-export-canvas'))[0];
 assert.ok(exportScene, 'Find the actual recording scene');
-const exportCamera = exportScene.attributes.properties.find(node => node.name?.getText(stage) === 'selectedId').initializer.expression;
-assert.equal(evaluate(exportCamera, stage, { ...exportState, previewCamera: evaluate(previewCamera, stage, exportState) }), cameraB.id,
+const exportCameraSelection = exportScene.attributes.properties.find(node => node.name?.getText(stage) === 'selectedId').initializer.expression;
+assert.equal(evaluate(exportCameraSelection, stage, { ...exportState, exportCamera: evaluate(descendants(stage, node => ts.isVariableDeclaration(node) && node.name.getText(stage) === "exportCamera")[0].initializer, stage, { ...exportState, exportConfig: null, previewCamera: evaluate(previewCamera, stage, exportState) }) }), cameraB.id,
   'Recording keeps camera B active while a prop is selected');
 
 const { getCameraPathOrigin } = loadModule('components/stage/camera.ts');
+const curveState = {
+  objects: [object('curve-camera', 'camera', { cameraKeyframes: {
+    position: [{ time: 0, value: [0, 1, 4], easing: 'ease-in', motionId: 'move' }, { time: 2, value: [2, 1, 4] }],
+    target: [{ time: 0, value: [0, 1, 0] }, { time: 2, value: [1, 1, 0] }],
+  } })], keyframeTime: 0,
+  get selectedObject() { return this.objects[0]; },
+};
+curveState.updateObject = (id, next) => { curveState.objects = curveState.objects.map(item => item.id === id ? next : item); };
+const curveActions = callbacks(stage, 'DirectorStage', ['changeCameraEasing', 'changeCameraValue', 'transformObject'], curveState);
+curveActions.changeCameraEasing('curve-camera', 'target', 0, [0.65, 0, 0.35, 1]);
+assert.deepEqual(curveState.objects[0].cameraKeyframes.target[0].easing, [0.65, 0, 0.35, 1]);
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].easing, 'ease-in', 'Target curve leaves position curve intact');
+curveActions.changeCameraValue('position', [1, 2, 3]);
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].easing, 'ease-in');
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].motionId, 'move');
+curveActions.transformObject('curve-camera', { ...curveState.objects[0], position: [2, 3, 4] });
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].easing, 'ease-in', 'Dragging preserves the curve');
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].motionId, 'move');
+const unchanged = structuredClone(curveState.objects);
+curveActions.changeCameraEasing('curve-camera', 'position', 2, 'hold');
+assert.deepEqual(curveState.objects, unchanged, 'Last keys have no outgoing curve');
+curveState.objects[0].locked = true;
+curveActions.changeCameraEasing('curve-camera', 'position', 0, 'hold');
+assert.equal(curveState.objects[0].cameraKeyframes.position[0].easing, 'ease-in', 'Locked cameras reject curve edits');
 const { CAMERA_PRESETS, createCameraPresetResult, applyCameraPresetResult } = loadModule('components/stage/camera-presets.ts');
 const motionState = {
   objects: [cameraA, cameraB, object('prop')], selectedId: 'prop', activeCameraId: cameraA.id,
@@ -219,7 +243,7 @@ assert.equal(motionState.activeCameraId, cameraCopy.id, 'Duplicating another obj
 
 const previewCaptures = new Set();
 const previewState = {
-  splitPreview: false, previewSize: 320, previewPosition: null, previewDrag: { current: null },
+  splitPreview: false, previewSize: 320, previewHeightRatio: 1 / (16 / 9) + 0.03, previewPosition: null, previewDrag: { current: null },
   previewRef: { current: { offsetLeft: 468, offsetTop: 16, parentElement: { clientWidth: 800, clientHeight: 600 } } },
   setPreviewSize: width => { previewState.previewSize = width; },
   setPreviewPosition: position => { previewState.previewPosition = position; },
@@ -230,7 +254,7 @@ const previewEvent = (x, y) => ({ clientX: x, clientY: y, pointerId: 5, preventD
 } });
 previewEvents.startPreviewDrag(previewEvent(100, 100), 'move');
 previewEvents.updatePreviewDrag(previewEvent(10000, 10000));
-pointClose([previewState.previewPosition.left, previewState.previewPosition.top], [468, 399.2], 'Preview movement stays within the viewport');
+pointClose([previewState.previewPosition.left, previewState.previewPosition.top], [468, 600 - 320 * previewState.previewHeightRatio - 12], 'Preview movement stays within the viewport');
 previewEvents.stopPreviewDrag(previewEvent(10000, 10000));
 assert.equal(previewState.previewDrag.current, null);
 assert.equal(previewCaptures.size, 0, 'Stopping preview movement releases pointer capture');
@@ -246,7 +270,7 @@ assert.equal(previewState.previewSize, 640, 'Resizing caps preview width');
 assert.equal(previewState.previewPosition.left + previewState.previewSize, 788, 'Resizing preserves the right edge');
 previewState.previewRef.current.parentElement.clientHeight = 200;
 previewEvents.updatePreviewDrag(previewEvent(-1000, 100));
-assert.ok(previewState.previewPosition.top + previewState.previewSize * 0.59 <= 188.000001, 'Resizing fits short viewports');
+assert.ok(previewState.previewPosition.top + previewState.previewSize * previewState.previewHeightRatio <= 188.000001, 'Resizing fits short viewports');
 previewEvents.stopPreviewDrag(previewEvent(-1000, 100));
 assert.equal(previewCaptures.size, 0);
 

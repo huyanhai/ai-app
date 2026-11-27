@@ -1,5 +1,48 @@
 import * as THREE from "three";
-import { CameraProperty, StageObject, StagePoint } from "./types";
+import { CameraEasing, CameraKeyframe, CameraProperty, StageObject, StagePoint } from "./types";
+
+export const CAMERA_EASING_PRESETS = {
+  linear: { label: "线性", points: [0, 0, 1, 1] },
+  "ease-in": { label: "缓入", points: [0.42, 0, 1, 1] },
+  "ease-out": { label: "缓出", points: [0, 0, 0.58, 1] },
+  "ease-in-out": { label: "缓入缓出", points: [0.65, 0, 0.35, 1] },
+  hold: { label: "保持", points: [0, 0, 1, 1] },
+} satisfies Record<string, { label: string; points: [number, number, number, number] }>;
+
+export function isCameraEasing(value: unknown): value is CameraEasing {
+  return typeof value === "string" ? Object.hasOwn(CAMERA_EASING_PRESETS, value)
+    : Array.isArray(value) && value.length === 4 && value.every((point) => typeof point === "number" && Number.isFinite(point) && point >= 0 && point <= 1);
+}
+
+export function getCameraEasingPoints(easing: CameraEasing = "linear"): [number, number, number, number] {
+  return Array.isArray(easing) ? easing : CAMERA_EASING_PRESETS[easing].points;
+}
+
+export function getCameraEasingProgress(easing: CameraEasing | undefined, progress: number): number {
+  const time = Math.max(0, Math.min(1, progress));
+  if (time === 0 || time === 1 || !easing || easing === "linear" || !isCameraEasing(easing)) return time;
+  if (easing === "hold") return 0;
+  const [x1, y1, x2, y2] = getCameraEasingPoints(easing);
+  const sample = (t: number, a: number, b: number) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t ** 2 * b + t ** 3;
+  let low = 0;
+  let high = 1;
+  // Time is the Bezier x coordinate, not its curve parameter.
+  for (let index = 0; index < 28; index += 1) {
+    const middle = (low + high) / 2;
+    if (sample(middle, x1, x2) < time) low = middle;
+    else high = middle;
+  }
+  return sample((low + high) / 2, y1, y2);
+}
+
+export function getCameraTrackFrames(object: StageObject, property: "position" | "target"): CameraKeyframe[] {
+  const frames = object.cameraKeyframes?.[property];
+  if (frames !== undefined) return frames.filter((frame) => Array.isArray(frame.value)).slice().sort((a, b) => a.time - b.time);
+  const points = property === "position" ? object.cameraPath : object.targetPath;
+  if (!points?.length) return [];
+  const origin = property === "position" ? object.cameraPathOrigin ?? object.position : object.targetPathOrigin ?? object.target ?? [0, 1, 0];
+  return [origin, ...points].map((value, index) => ({ time: index * 1.5, value: value as StagePoint }));
+}
 
 export function createBezierPath(points: StagePoint[]) {
   if (points.length < 2) return null;
@@ -30,10 +73,10 @@ export function getCameraValue(object: StageObject, property: CameraProperty, ti
   if (!frames.length) return base;
   if (time <= frames[0].time) return frames[0].value;
   if (time >= frames[frames.length - 1].time) return frames[frames.length - 1].value;
-  const index = frames.findIndex((frame, frameIndex) => frameIndex < frames.length - 1 && time >= frame.time && time <= frames[frameIndex + 1].time);
+  const index = frames.findIndex((frame, frameIndex) => frameIndex < frames.length - 1 && time >= frame.time && time < frames[frameIndex + 1].time);
   const from = frames[index];
   const to = frames[index + 1];
-  const progress = (time - from.time) / (to.time - from.time);
+  const progress = getCameraEasingProgress(from.easing, (time - from.time) / (to.time - from.time));
   if (typeof from.value === "number" || typeof to.value === "number") return Number(from.value) + (Number(to.value) - Number(from.value)) * progress;
   const fromVector = from.value as StagePoint;
   const toVector = to.value as StagePoint;

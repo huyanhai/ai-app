@@ -54,16 +54,16 @@ function activeSignature(canvasId: string): string {
     .join(",");
 }
 
-function pollDelay(canvasId: string): number | null {
-  if (!activeSignature(canvasId)) return null;
+function pollDelay(canvasId: string, connection: CanvasConnection): number | null {
+  if (connection.socket?.readyState === WebSocket.OPEN || !activeSignature(canvasId)) return null;
   if (typeof document !== "undefined" && document.hidden) return BACKGROUND_POLL_INTERVAL_MS;
   return ACTIVE_POLL_INTERVAL_MS;
 }
 
-function schedulePoll(canvasId: string, connection: CanvasConnection, delay = pollDelay(canvasId)) {
+function schedulePoll(canvasId: string, connection: CanvasConnection, delay = pollDelay(canvasId, connection)) {
   if (connection.pollTimer) clearTimeout(connection.pollTimer);
   connection.pollTimer = null;
-  if (connection.clients === 0 || delay === null) return;
+  if (connection.clients === 0 || connection.socket?.readyState === WebSocket.OPEN || delay === null) return;
   connection.pollTimer = setTimeout(() => {
     connection.pollTimer = null;
     void poll(canvasId, connection);
@@ -71,7 +71,7 @@ function schedulePoll(canvasId: string, connection: CanvasConnection, delay = po
 }
 
 async function poll(canvasId: string, connection: CanvasConnection) {
-  if (connection.polling || connection.clients === 0) return;
+  if (connection.polling || connection.clients === 0 || connection.socket?.readyState === WebSocket.OPEN) return;
   connection.polling = true;
   try {
     await syncSessions(canvasId);
@@ -111,7 +111,7 @@ function scheduleReconnect(canvasId: string, connection: CanvasConnection) {
   if (connection.clients === 0 || connection.reconnectTimer) return;
   connection.reconnectTimer = setTimeout(() => {
     connection.reconnectTimer = null;
-    void syncSessions(canvasId).finally(() => connect(canvasId, connection));
+    connect(canvasId, connection);
   }, connection.reconnectDelay);
   connection.reconnectDelay = Math.min(connection.reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
 }
@@ -129,6 +129,7 @@ function connect(canvasId: string, connection: CanvasConnection) {
   socket.onopen = () => {
     if (connection.socket !== socket) return;
     connection.reconnectDelay = 1_000;
+    schedulePoll(canvasId, connection);
     void syncSessions(canvasId);
   };
   socket.onmessage = (message) => {
@@ -148,6 +149,7 @@ function connect(canvasId: string, connection: CanvasConnection) {
   socket.onclose = () => {
     if (connection.socket !== socket) return;
     connection.socket = null;
+    schedulePoll(canvasId, connection, activeSignature(canvasId) ? 0 : null);
     scheduleReconnect(canvasId, connection);
   };
 }

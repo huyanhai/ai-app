@@ -43,6 +43,14 @@ const setup = () => {
   };
   prisma.$transaction = jest.fn(async (callback) => callback(prisma));
   const runtime = { taskSettled: jest.fn(async () => {}) };
+  const stageSettings = { environment: '影棚', backgroundColor: '#111111', groundColor: '#242424', showGround: true, groundOpacity: 50, exposure: 1, showGrid: true, mainLight: { color: '#ffffff', intensity: 3 }, fillLight: { color: '#ffffff', intensity: 2 }, rimLight: { color: '#ffffff', intensity: 1 } };
+  const stageCamera = { id: 'camera-1', type: 'camera', name: '机位', position: [0, 2, 5], rotation: [0, 0, 0], scale: [1, 1, 1], locked: false };
+  const stageSnapshot = { version: 2, mode: 'static', settings: stageSettings, objects: [stageCamera], staticScene: { settings: stageSettings, objects: [stageCamera] }, dynamicScene: { settings: stageSettings, objects: [{ ...stageCamera, id: 'dynamic-camera' }] }, shots: [], captures: [{ id: 'capture', image: 'data:image/png;base64,AAAA', name: '截图', duration: 3 }], duration: 10, frameRate: 30, preview: 'data:image/png;base64,AAAA' };
+  const stages = {
+    load: jest.fn(async () => ({ snapshot: stageSnapshot, revision: 7 })),
+    save: jest.fn(async (_canvasId, _nodeId, snapshot, revision) => ({ snapshot, revision: revision + 1 })),
+    listAssets: jest.fn(async () => [{ id: 'model-asset', name: '模型', type: 'prop', format: 'glb', url: '/stage/assets/model-asset/content' }]),
+  };
   const service = new AgentPlatformService(
     prisma as any,
     models as any,
@@ -54,8 +62,9 @@ const setup = () => {
     { names: jest.fn(async () => new Set(['short-drama-develop'])) } as any,
     generation as any,
     runtime as any,
+    stages as any,
   );
-  return { service, canvas, models, generation, prisma, node, runtime };
+  return { service, canvas, models, generation, prisma, node, runtime, stages, stageSnapshot };
 };
 
 describe('AgentPlatformService', () => {
@@ -78,6 +87,37 @@ describe('AgentPlatformService', () => {
     expect(result.first_message).toContain('canvas-uuid');
     expect(result.first_message).toContain('最多 12 步');
     expect(result.tools.map((tool) => tool.name)).toContain('canvas_apply_ops');
+    expect(result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['stage_get_state', 'stage_apply_ops']));
+  });
+
+  it('reads the referenced director scene without embedding saved captures in model context', async () => {
+    const { service, stages, models } = setup();
+    const result = await service.tool(rc, 'stage_get_state', { args: { nodeId: 'stage-node', mode: 'dynamic' } }) as any;
+    expect(result.is_error).toBe(false);
+    expect(stages.load).toHaveBeenCalledWith(rc.canvas_id, 'stage-node');
+    expect(result.data).toMatchObject({ nodeId: 'stage-node', revision: 7, activeMode: 'static', mode: 'dynamic', objects: [{ id: 'dynamic-camera' }], captureCount: 1 });
+    expect(result.data.assets).toHaveLength(1);
+    expect(result.content).not.toContain('data:image');
+    expect(models.runtime).not.toHaveBeenCalled();
+  });
+
+  it('applies director edits with a scene revision and preserves the other mode and captures', async () => {
+    const { service, stages, stageSnapshot } = setup();
+    const result = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', mode: 'dynamic', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'dynamic-camera', position: [1, 2, 3] } }] } }) as any;
+    expect(result.is_error).toBe(false);
+    expect(result.data).toMatchObject({ revision: 8, changes: 1, mode: 'dynamic' });
+    expect(stages.save).toHaveBeenCalledWith(rc.canvas_id, 'stage-node', expect.objectContaining({ staticScene: stageSnapshot.staticScene, captures: stageSnapshot.captures }), 7, 'Agent 修改场景');
+    expect(stages.save.mock.calls[0][2].dynamicScene.objects[0].position).toEqual([1, 2, 3]);
+  });
+
+  it('rejects stale director writes and invalid scene operations without saving', async () => {
+    const { service, stages } = setup();
+    const stale = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', expectedRevision: 6, operations: [{ op: 'delete_object', id: 'camera-1' }] } }) as any;
+    expect(stale.is_error).toBe(true);
+    expect(stale.content).toContain('重新读取');
+    const invalid = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'camera-1', opacity: 200 } }] } }) as any;
+    expect(invalid.is_error).toBe(true);
+    expect(stages.save).not.toHaveBeenCalled();
   });
 
   it('passes the Responses protocol to the agent runtime', async () => {

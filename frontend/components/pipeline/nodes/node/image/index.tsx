@@ -242,7 +242,7 @@ const ImageNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
               draggable={false}
               onLoad={() => setImageFailed(false)}
               onError={() => setImageFailed(true)}
-              className={`w-full h-full ${data.preset ? "object-contain" : "object-cover"} pointer-events-none`}
+              className="w-full h-full object-contain pointer-events-none"
             />
             {previzScope && !editing && !outpainting && !cutouting && (
               previzApproved ? (

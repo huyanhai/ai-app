@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node test/reference-token-smoke.cjs && node test/visual-reference-submit-smoke.cjs && node test/node-selection-smoke.cjs && node test/generator-card-smoke.cjs && node test/canvas-persistence-smoke.cjs && node test/rendering-performance-smoke.cjs && node test/stage-interaction-smoke.cjs"
+    "test": "node test/media-history-smoke.cjs && node test/reference-token-smoke.cjs && node test/visual-reference-submit-smoke.cjs && node test/node-selection-smoke.cjs && node test/generator-card-smoke.cjs && node test/canvas-persistence-smoke.cjs && node test/rendering-performance-smoke.cjs && node test/stage-interaction-smoke.cjs && node test/stage-parity-smoke.cjs && node test/stage-reference-smoke.cjs && node test/stage-rendering-parity.cjs && node test/stage-document-smoke.cjs && node test/canvas-upload-framerate-smoke.cjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

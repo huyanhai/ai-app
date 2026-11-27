@@ -77,17 +77,18 @@ const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
 
 const uploadCache = new Map<string, Promise<string>>();
 
-const uploadAsset = (dataUrl: string) => {
-  const cached = uploadCache.get(dataUrl);
+const uploadAsset = (dataUrl: string, frameRate?: number) => {
+  const key = `${frameRate ?? "default"}:${dataUrl}`;
+  const cached = uploadCache.get(key);
   if (cached) return cached;
   const uploading = request<{ url: string }>("/assets", {
     method: "POST",
-    body: JSON.stringify({ dataUrl }),
+    body: JSON.stringify({ dataUrl, frameRate }),
   }).then((result) => result.url).catch((error) => {
-    uploadCache.delete(dataUrl);
+    uploadCache.delete(key);
     throw error;
   });
-  uploadCache.set(dataUrl, uploading);
+  uploadCache.set(key, uploading);
   return uploading;
 };
 
@@ -134,7 +135,7 @@ export const canvasHistoryApi = {
   }),
   duplicate: (id: string) => request<CanvasSummary>(`/${id}/duplicate`, { method: "POST" }),
   delete: (id: string) => request<{ success: boolean }>(`/${id}`, { method: "DELETE" }),
-  uploadAsset: (dataUrl: string) => uploadAsset(dataUrl),
+  uploadAsset: (dataUrl: string, frameRate?: number) => uploadAsset(dataUrl, frameRate),
   ensureMp4,
   load: (canvasId: string) => request<StoredCanvas | null>(`/${canvasId}`),
   loadGraph: (canvasId: string, after: number) =>
@@ -162,7 +163,12 @@ export const canvasHistoryApi = {
     body: JSON.stringify(viewport),
     keepalive: true,
   }),
-  generations: (canvasId: string) => request<GenerationRecord[]>(`/${canvasId}/generations`),
+  generations: (canvasId: string, nodeId?: string, all = false) => {
+    const query = new URLSearchParams();
+    if (nodeId) query.set("nodeId", nodeId);
+    if (all) query.set("all", "true");
+    return request<GenerationRecord[]>(`/${canvasId}/generations${query.size ? `?${query}` : ""}`);
+  },
   allGenerations: () => request<GenerationRecord[]>('/generations'),
   deleteGenerations: (ids: string[]) => request<{ success: boolean; deleted: number }>('/generations', {
     method: 'DELETE',

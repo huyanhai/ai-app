@@ -10,10 +10,12 @@ import { CanvasModule } from './modules/canvas/canvas.module';
 import { ProductionModule } from './modules/production/production.module';
 import { GenerationModule } from './modules/generation/generation.module';
 import { AgentPlatformModule } from './modules/agent-platform/agent-platform.module';
+import { StageModule } from './modules/stage/stage.module';
 
 @Module({
   imports: [
     PrismaModule,
+    StageModule,
     ModelsModule,
     PipelineModule,
     AiModule,

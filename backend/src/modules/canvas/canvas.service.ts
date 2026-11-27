@@ -3,10 +3,12 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { normalizeAgentCanvas } from './agent-canvas.service';
+import { StageStoreService } from '../stage/stage-store.service';
 
 type HistorySnapshot = { nodes: unknown[]; edges: unknown[]; agentRunId?: string };
 type HistoryUpdate = { offset: number; keep: number; append: HistorySnapshot[] };
@@ -32,7 +34,7 @@ export type GenerationInput = {
 
 @Injectable()
 export class CanvasService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, @Optional() private readonly stages?: StageStoreService) {}
 
   private summary(state: {
     id: string;
@@ -269,7 +271,7 @@ export class CanvasService {
       }),
     ]);
 
-    return this.prisma.$transaction(async (transaction) => {
+    const duplicate = await this.prisma.$transaction(async (transaction) => {
       const canvas = await transaction.canvasState.create({
         data: {
           title: `${state.title} 副本`,
@@ -314,6 +316,8 @@ export class CanvasService {
       }
       return this.summary(canvas);
     });
+    await this.stages?.duplicateCanvas(id, duplicate.id);
+    return duplicate;
   }
 
   async remove(id: string) {
@@ -330,14 +334,16 @@ export class CanvasService {
       });
       await transaction.canvasState.delete({ where: { id } });
     });
+    await this.stages?.removeCanvas(id);
     return { success: true };
   }
 
-  generations(canvasId = 'default') {
+  generations(canvasId = 'default', nodeId?: string, all = false) {
+    const where = nodeId ? { canvasId, nodeId } : { canvasId };
     return this.prisma.generationRecord.findMany({
-      where: { canvasId },
+      where,
       orderBy: { createdAt: 'desc' },
-      take: 200,
+      ...(nodeId || all ? {} : { take: 200 }),
     });
   }
 

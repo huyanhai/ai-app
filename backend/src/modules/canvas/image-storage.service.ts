@@ -37,9 +37,10 @@ export class ImageStorageService {
     }
   }
 
-  async upload(dataUrl: string) {
+  async upload(dataUrl: string, frameRate?: number) {
     const match = DATA_URL.exec(dataUrl);
     if (!match) throw new BadRequestException('Invalid media data URL');
+    if (frameRate !== undefined && ![24, 25, 30, 50, 60].includes(frameRate)) throw new BadRequestException('视频帧率仅支持 24、25、30、50 或 60 fps');
     const privateKey = process.env.UPLOAD_IMAGE_PRIVATE_KEY;
     if (!privateKey) throw new Error('ImageKit is not configured');
 
@@ -49,7 +50,7 @@ export class ImageStorageService {
         : mimeType === 'audio/mpeg' ? 'mp3'
           : mimeType === 'audio/x-wav' ? 'wav'
             : mimeType.split('/')[1];
-    const file = match[1] === 'video/webm' ? await this.transcodeWebm(match[2]) : match[2];
+    const file = match[1] === 'video/webm' ? await this.transcodeWebm(match[2], frameRate ?? 30) : match[2];
     const client = new ImageKit({ privateKey });
     const result = await client.files.upload({
       file,
@@ -60,7 +61,7 @@ export class ImageStorageService {
     return result.url;
   }
 
-  private async transcodeWebm(data: string) {
+  private async transcodeWebm(data: string, frameRate: number) {
     if (!ffmpegPath) throw new Error('FFmpeg is not configured');
     const directory = await mkdtemp(join(tmpdir(), 'canvas-video-'));
     const input = join(directory, 'input.webm');
@@ -70,7 +71,7 @@ export class ImageStorageService {
       await new Promise<void>((resolve, reject) => {
         const child = spawn(ffmpegPath, [
           '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', input,
-          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+          '-vf', `fps=${frameRate},scale=trunc(iw/2)*2:trunc(ih/2)*2`, '-r', String(frameRate),
           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
           '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', output,
         ]);

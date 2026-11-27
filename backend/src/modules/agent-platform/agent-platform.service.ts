@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '@/common/prisma/prisma.service';
 import { createCanvasTools, CanvasToolContext } from '@/common/llm/tools/canvas-tools';
@@ -17,6 +17,8 @@ import { harnessInfo, systemPrompt, toolDeclarations } from './tool-definitions'
 import { storyboardImageLayoutPrompt } from '@/common/llm/prompts/storyboard-image';
 import { previzReviewError } from '@/common/utils/previz-rules';
 import { visualReferenceNodes, visualReferenceLabel, visualReferencePurpose } from '@/common/utils/visual-references';
+import { StageStoreService } from '../stage/stage-store.service';
+import { applyStageOperations, parseStageReadRequest, parseStageToolRequest, STAGE_PRESETS } from './stage-tools';
 
 type JsonObject = Record<string, any>;
 type ModelCall = {
@@ -65,6 +67,7 @@ export class AgentPlatformService {
     private readonly skills: AgentSkillService,
     private readonly generation: GenerationService,
     private readonly runtime: AgentRuntimeService,
+    private readonly stages: StageStoreService,
   ) {}
 
   async models(category = 'text') {
@@ -457,6 +460,33 @@ export class AgentPlatformService {
   }
 
   private async executeCanvasTool(rc: RunContext, name: string, args: JsonObject) {
+    if (name === 'stage_get_state') {
+      const { nodeId, mode: requestedMode } = parseStageReadRequest(args);
+      const [{ snapshot, revision }, assets] = await Promise.all([
+        this.stages.load(rc.canvas_id, nodeId), this.stages.listAssets(),
+      ]);
+      if (!snapshot) throw new BadRequestException('导演台尚未保存，请打开导演台并保存场景后重试');
+      const activeMode = snapshot.mode === 'dynamic' ? 'dynamic' : 'static';
+      const mode = requestedMode ?? activeMode;
+      const scene = snapshot[mode === 'static' ? 'staticScene' : 'dynamicScene'] ?? snapshot;
+      return {
+        nodeId, revision, activeMode, mode, settings: scene.settings, objects: scene.objects,
+        activeCameraId: mode === activeMode ? snapshot.activeCameraId ?? scene.objects.find((object: JsonObject) => object.type === 'camera')?.id : undefined,
+        duration: snapshot.duration ?? 10, frameRate: snapshot.frameRate ?? 30,
+        shots: (snapshot.shots ?? []).map(({ image: _image, ...shot }: JsonObject) => shot),
+        captureCount: (snapshot.captures ?? []).length, assets, presets: STAGE_PRESETS,
+      };
+    }
+    if (name === 'stage_apply_ops') {
+      const { nodeId, expectedRevision, mode: requestedMode, operations } = parseStageToolRequest(args);
+      const { snapshot, revision } = await this.stages.load(rc.canvas_id, nodeId);
+      if (!snapshot) throw new BadRequestException('导演台尚未保存，请打开导演台并保存场景后重试');
+      if (revision !== expectedRevision) throw new ConflictException('导演台已更新，请先 stage_get_state 重新读取最新版本后重试');
+      const mode = requestedMode ?? (snapshot.mode === 'dynamic' ? 'dynamic' : 'static');
+      const next = applyStageOperations(snapshot, mode, operations);
+      const saved = await this.stages.save(rc.canvas_id, nodeId, next, expectedRevision, 'Agent 修改场景');
+      return { ok: true, nodeId, mode, revision: saved.revision, changes: operations.length, objectIds: next[mode === 'static' ? 'staticScene' : 'dynamicScene'].objects.map((object: JsonObject) => object.id) };
+    }
     let context = this.contexts.get(rc.run_id);
     if (!context) {
       context = { canvasId: rc.canvas_id, runId: rc.run_id };

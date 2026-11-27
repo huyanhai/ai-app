@@ -57,7 +57,7 @@ const VideoNode = ({ id, data, selected }: NodeProps<TNodeImage>) => {
         {data.status === ChunkStatus.SUCCESS && data.url && (
           <video
             ref={videoRef}
-            className="max-w-full max-h-full w-full h-full object-cover"
+            className="max-w-full max-h-full w-full h-full object-contain"
             src={data.url}
             preload="metadata"
             loop

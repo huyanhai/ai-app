@@ -143,7 +143,7 @@ export function AgentComposer({
   const canSkill = features?.skills ?? true;
   const handle = editorRef as { current: AgentEditorHandle | null };
   const empty = !text.trim() && selection.length === 0;
-  const stopMode = busy && empty;
+  const stopMode = busy && !text.trim();
   const blocked = attachmentBlockReason(attachments.items, vision);
   const retryMode = retryAvailable && empty && attachments.items.length === 0 && !busy;
   const ready = !stopMode && ((!empty && !blocked) || retryMode) && !sending;

@@ -17,9 +17,10 @@ import { AgentAssetService } from './agent-asset.service';
 import { AgentSkillController } from './agent-skill.controller';
 import { AgentSkillService } from './agent-skill.service';
 import { AgentEventsGateway } from './agent-events.gateway';
+import { StageModule } from '../stage/stage.module';
 
 @Module({
-  imports: [ModelsModule, CanvasModule, PipelineModule],
+  imports: [ModelsModule, CanvasModule, PipelineModule, StageModule],
   controllers: [AgentProxyController, AgentSkillController, AgentAssetController, PlatformController],
   providers: [
     CanvasService,

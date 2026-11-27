@@ -14,9 +14,11 @@ import {
   Cuboid,
   Download,
   Eye,
+  EyeOff,
   Film,
   Focus,
   HelpCircle,
+  History,
   List,
   Lock,
   Maximize2,
@@ -33,6 +35,7 @@ import {
   Save,
   Scaling,
   Search,
+  Sparkles,
   SlidersHorizontal,
   Trash2,
   Unlock,
@@ -49,14 +52,23 @@ import { StageTimeline } from "./timeline";
 import { PosePanel } from "./pose-panel";
 import { CameraPanel } from "./camera-panel";
 import { CharacterPanel } from "./character-panel";
+import { ObjectPanel } from "./object-panel";
+import { ExportDialog } from "./export-dialog";
+import { ShotEditor } from "./shot-editor";
+import { StageAgentPanel } from "./agent-panel";
+import { useStageDocument } from "./use-stage-document";
+import { aspectValue, exportDimensions, getShotAtTime, stageError, storyboardDuration } from "./state";
 import { CameraPresetDialog, CameraPresetWizard } from "./camera-preset-panel";
 import { applyCameraPresetResult, CameraPresetDefinition, CameraPresetDraft, createCameraPresetResult } from "./camera-presets";
 import { getCharacterValue } from "./character";
+import { getAnimatedStageObject } from "./scene-properties";
 import { bakeCharacterPose } from "./motion";
 import { createBezierPath, getCameraPathOrigin, getCameraValue, hasCameraKeyframe } from "./camera";
-import { CameraKeyframe, CameraMotion, CameraProperty, CharacterKeyframe, CharacterProperty, DEFAULT_OBJECTS, DEFAULT_SETTINGS, LightSettings, Shot, StageObject, StagePoint, StageSettings, StageTool } from "./types";
-import { getStageStorageKey } from "./reference";
+import { ASPECT_RATIOS, AspectRatio, CameraEasing, CameraKeyframe, CameraMotion, CameraProperty, CharacterKeyframe, CharacterProperty, LightSettings, Shot, StageAsset, StageMode, StageObject, StagePoint, StageRevision, StageSettings, StageSnapshot, StageTool } from "./types";
 import { canvasHistoryApi } from "@/lib/canvas-history";
+import { stageApi } from "@/lib/stage-api";
+import { NodeType } from "@/components/pipeline/types";
+import { NODE_DEFAULT_DATA } from "@/components/pipeline/constants";
 import { useCanvasId } from "@/components/pipeline/canvas-workspace-context";
 import { DirectorView, getAssetDropPosition, getSubjectCameraView, readDraggedAsset, STAGE_ASSET_MIME } from "./camera-shots";
 
@@ -68,25 +80,7 @@ const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
   reader.onerror = () => reject(reader.error);
   reader.readAsDataURL(blob);
 });
-const getCharacterPosition = (object: StageObject, time: number): StagePoint => {
-  const action = object.actions?.findLast((item) => time >= item.start && time <= item.start + item.duration);
-  if (!action || action.kind === "action" || !object.path) return object.position;
-  const curve = createBezierPath([object.pathOrigin ?? object.position, ...object.path]);
-  if (!curve) return object.position;
-  const point = curve.getPoint(Math.min(1, Math.max(0, (time - action.start) / action.duration)));
-  return [point.x, point.y, point.z];
-};
-
-const getContentDuration = (objects: StageObject[], shots: Shot[]) => {
-  let end = shots.reduce((total, shot) => total + shot.duration, 0);
-  objects.forEach((object) => {
-    object.actions?.forEach((action) => { end = Math.max(end, action.start + action.duration); });
-    [...Object.values(object.characterKeyframes ?? {}), ...Object.values(object.cameraKeyframes ?? {})].forEach((frames) => {
-      frames?.forEach((frame) => { end = Math.max(end, frame.time); });
-    });
-  });
-  return end;
-};
+const getCharacterPosition = (object: StageObject, time: number): StagePoint => getAnimatedStageObject(object, time).position;
 
 const isCameraMotionFrame = (frame: CameraKeyframe, motion: CameraMotion) =>
   frame.motionId === motion.id || (!frame.motionId && frame.time >= motion.start - 0.0001 && frame.time <= motion.start + motion.duration + 0.0001);
@@ -111,19 +105,15 @@ const TOOL_ITEMS: { id: StageTool; label: string; key: string; icon: typeof Mous
 export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const router = useRouter();
   const canvasId = useCanvasId();
-  const storageKey = getStageStorageKey(nodeId);
-  const [settings, setSettings] = useState<StageSettings>(DEFAULT_SETTINGS);
-  const [objects, setObjects] = useState<StageObject[]>(DEFAULT_OBJECTS);
+  const documentState = useStageDocument(canvasId, nodeId);
+  const { settings, setSettings, objects, setObjects, mode, shots, setShots, captures, setCaptures, duration, setDuration, frameRate, setFrameRate, dirty, setDirty, activeCameraId, setActiveCameraId } = documentState;
   const [selectedId, setSelectedId] = useState("");
   const [timelineSelectionActive, setTimelineSelectionActive] = useState(false);
   const [tool, setTool] = useState<StageTool>("translate");
-  const [mode, setMode] = useState<"static" | "dynamic">("static");
-  const [dirty, setDirty] = useState(false);
   const [rightPanel, setRightPanel] = useState(true);
   const [previewOpen, setPreviewOpen] = useState(true);
   const [previewSize, setPreviewSize] = useState(320);
   const [splitPreview, setSplitPreview] = useState(false);
-  const [activeCameraId, setActiveCameraId] = useState("");
   const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
   const [cameraShot, setCameraShot] = useState<string | null>(null);
   const [previewPosition, setPreviewPosition] = useState<{ left: number; top: number } | null>(null);
@@ -134,8 +124,10 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const [switchOpen, setSwitchOpen] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
-  const [pendingAsset, setPendingAsset] = useState<{ type: StageObject["type"]; name: string } | null>(null);
+  const [pendingAsset, setPendingAsset] = useState<{ type: StageObject["type"]; name: string; asset?: StageAsset } | null>(null);
   const [shotsOpen, setShotsOpen] = useState(false);
+  const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [lastExportUrl, setLastExportUrl] = useState("");
   const [objectMenuOpen, setObjectMenuOpen] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [actionObjectId, setActionObjectId] = useState<string | null>(null);
@@ -148,13 +140,11 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const [cameraPresetTime, setCameraPresetTime] = useState(0);
   const [freeCameraMovement, setFreeCameraMovement] = useState(false);
   const [showPath, setShowPath] = useState(true);
-  const [shots, setShots] = useState<Shot[]>([]);
   const [playing, setPlaying] = useState(false);
+  const [storyboardPreview, setStoryboardPreview] = useState(false);
   const [loop, setLoop] = useState(true);
   const [hideEmpty, setHideEmpty] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(20);
-  const [frameRate, setFrameRate] = useState(30);
   const [timelineOpen, setTimelineOpen] = useState(true);
   const [timelineHeight, setTimelineHeight] = useState(300);
   const [timelineZoom, setTimelineZoom] = useState(1);
@@ -162,7 +152,24 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   const [focusKey, setFocusKey] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState("");
-  const staticSnapshot = useRef<{ settings: StageSettings; objects: StageObject[] } | null>(null);
+  const [nextMode, setNextMode] = useState<StageMode>("dynamic");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyPreview, setHistoryPreview] = useState<StageRevision | null>(null);
+  const historyDraft = useRef<StageSnapshot | null>(null);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSource, setExportSource] = useState("current");
+  const [exportResolution, setExportResolution] = useState<1280 | 1920>(1280);
+  const [exportFrameRate, setExportFrameRate] = useState(30);
+  const [simplifyCharacters, setSimplifyCharacters] = useState(false);
+  const [exportConfig, setExportConfig] = useState<{ source: string; ratio: AspectRatio; resolution: number; frameRate: number; simplify: boolean; duration: number } | null>(null);
+  const [modelDimensions, setModelDimensions] = useState<Record<string, StagePoint>>({});
+  const [pathDuration, setPathDuration] = useState(4);
+  const [pathMovement, setPathMovement] = useState<"walk" | "move">("walk");
+  const exportSize = exportDimensions(exportConfig?.ratio ?? "16:9", exportConfig?.resolution ?? 1280);
+  const exportScale = typeof window === "undefined" ? 0.5 : Math.min(0.65, window.innerWidth * 0.8 / exportSize[0], window.innerHeight * 0.75 / exportSize[1]);
+  const exportReady = useRef<(() => void) | null>(null);
   const timelineResize = useRef<{ startY: number; startHeight: number } | null>(null);
   const directorView = useRef<DirectorView>({ position: [7, 5, 8], target: [0, 0.8, 0], fov: 50 });
   const previewRef = useRef<HTMLDivElement>(null);
@@ -171,13 +178,20 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
   const selectedObject = objects.find((object) => object.id === selectedId);
   const previewCamera = objects.find((object) => object.type === "camera" && object.id === activeCameraId) ?? objects.find((object) => object.type === "camera");
-  const rotationLocked = selectedObject?.type === "character" && selectedObject.pathAutoRotate;
+  const playbackShot = mode === "dynamic" && shots.length ? getShotAtTime(shots, currentTime) : undefined;
+  const playbackCamera = objects.find((object) => object.type === "camera" && object.id === playbackShot?.cameraId) ?? previewCamera;
+  const exportCamera = exportConfig?.source === "storyboard"
+    ? objects.find((object) => object.type === "camera" && object.id === getShotAtTime(shots, currentTime)?.cameraId) ?? previewCamera
+    : objects.find((object) => object.type === "camera" && object.id === exportConfig?.source) ?? previewCamera;
+  const displayedCamera = mode === "dynamic" && (playing || storyboardPreview) ? playbackCamera : previewCamera;
+  const previewAspect = aspectValue(displayedCamera?.aspectRatio);
+  const previewHeightRatio = 1 / previewAspect + 0.03;
+  const rotationLocked = selectedObject?.type !== "camera" && selectedObject?.pathAutoRotate;
   const cameras = objects.filter((object) => object.type === "camera" && object.name.includes(search));
   const characters = objects.filter((object) => object.type === "character" && object.name.includes(search));
   const props = objects.filter((object) => object.type === "prop" && object.name.includes(search));
-  const hasCharacterActions = objects.some((object) => object.actions?.length);
+  const hasCharacterActions = objects.some((object) => object.actions?.length || Object.values(object.characterKeyframes ?? {}).some((frames) => frames?.length));
   const hasCameraMovement = objects.some((object) => Object.values(object.cameraKeyframes ?? {}).some((frames) => frames?.length));
-  const contentDuration = getContentDuration(objects, shots);
   const keyframeTime = Math.round(currentTime * frameRate) / frameRate;
   const cameraPresetCamera = objects.find((object) => object.id === cameraPresetDraft?.cameraId && object.type === "camera");
   const cameraPresetResult = cameraPresetCamera && cameraPresetDraft ? createCameraPresetResult(cameraPresetCamera, cameraPresetDraft, frameRate) : null;
@@ -189,18 +203,18 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     const viewport = viewportRef.current;
     if (!viewport) return;
     const observer = new ResizeObserver(() => {
-      const width = Math.min(previewSize, Math.max(160, viewport.clientWidth - 24), Math.max(100, viewport.clientHeight - 24) / 0.59);
+      const width = Math.min(previewSize, Math.max(160, viewport.clientWidth - 24), Math.max(100, viewport.clientHeight - 24) / previewHeightRatio);
       setPreviewSize(width);
       setPreviewPosition((current) => {
         if (!current) return current;
         const left = Math.max(12, Math.min(current.left, viewport.clientWidth - width - 12));
-        const top = Math.max(12, Math.min(current.top, viewport.clientHeight - width * 0.59 - 12));
+        const top = Math.max(12, Math.min(current.top, viewport.clientHeight - width * previewHeightRatio - 12));
         return left === current.left && top === current.top ? current : { left, top };
       });
     });
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [previewSize]);
+  }, [previewSize, previewHeightRatio]);
 
   useEffect(() => {
     setSelectedBone(undefined);
@@ -208,28 +222,13 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   }, [mode, selectedId, selectedObject?.type]);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const data = JSON.parse(saved);
-        if (data.settings) setSettings(data.settings);
-        if (Array.isArray(data.objects) && data.objects.length) {
-          setObjects(data.objects.map((object: StageObject) => {
-            const presetModel = !object.modelUrl || ["/stage/models/xbot.fbx", "/stage/models/ybot.fbx"].includes(object.modelUrl);
-            return object.type === "character" && presetModel
-              ? { ...object, modelUrl: getCharacterModelUrl(object.name), modelFormat: "fbx" as const }
-              : object;
-          }));
-          setSelectedId("");
-        }
-        if (Array.isArray(data.shots)) setShots(data.shots);
-        if (typeof data.duration === "number") setDuration(data.duration);
-        if (typeof data.frameRate === "number") setFrameRate(data.frameRate);
-      }
-    } catch {
-      localStorage.removeItem(storageKey);
-    }
-  }, [storageKey]);
+    if (dirty) setLastExportUrl("");
+    else if (documentState.loaded) setLastExportUrl(documentState.current.current.previewVideo ?? "");
+  }, [dirty, documentState.loaded]);
+
+  useEffect(() => {
+    if (documentState.notice) setToast(documentState.notice);
+  }, [documentState.notice]);
 
   useEffect(() => {
     if (!toast) return;
@@ -239,18 +238,19 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
   useEffect(() => {
     if (!playing) return;
-    const playbackDuration = exporting ? contentDuration : duration;
-    const timer = window.setInterval(() => {
-      setCurrentTime((time) => {
-        const next = time + 0.05;
-        if (next < playbackDuration) return next;
-        if (loop) return 0;
-        setPlaying(false);
-        return playbackDuration;
-      });
-    }, 50);
-    return () => window.clearInterval(timer);
-  }, [contentDuration, duration, exporting, loop, playing]);
+    const playbackDuration = exporting ? exportConfig?.duration ?? duration : duration;
+    const startedAt = performance.now() - currentTime * 1000;
+    let animation = 0;
+    const tick = (now: number) => {
+      const next = (now - startedAt) / 1000;
+      if (next < playbackDuration) setCurrentTime(next);
+      else if (loop) { setCurrentTime(next % playbackDuration); }
+      else { setCurrentTime(playbackDuration); setPlaying(false); return; }
+      animation = requestAnimationFrame(tick);
+    };
+    animation = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(animation);
+  }, [duration, exportConfig?.duration, exporting, loop, playing]);
 
   useEffect(() => {
     if (cameraPresetDraft?.step !== 3) return;
@@ -294,12 +294,14 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
+      if (historyOpen || agentBusy || exporting || !documentState.loaded || document.querySelector('[aria-modal="true"]') || target.closest("[role=dialog]")) return;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable) return;
       const item = TOOL_ITEMS.find((toolItem) => toolItem.key === event.key);
       if (item && (item.id !== "rotate" || !rotationLocked)) setTool(item.id);
       if (event.key.toLowerCase() === "g") dropToGround();
       if (event.code === "Space" && mode === "dynamic" && (shots.length || hasCharacterActions || hasCameraMovement)) {
         event.preventDefault();
+        if (shots.length) setStoryboardPreview(true);
         setPlaying((value) => !value);
       }
       if (event.key === "Escape") {
@@ -317,15 +319,27 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dropToGround, hasCameraMovement, hasCharacterActions, mode, rotationLocked, shots.length]);
+  }, [dropToGround, hasCameraMovement, hasCharacterActions, mode, rotationLocked, shots.length, historyOpen, agentBusy, exporting, documentState.loaded]);
 
-  const startPath = (objectId: string) => {
+  const startPath = (objectId: string, movement: "walk" | "move" = "walk") => {
+    setPathMovement(movement);
     const object = objects.find((item) => item.id === objectId);
     if (!object) return;
     setSelectedId(objectId);
     setPendingAsset(null);
     setPathDraft({ objectId, kind: "character", origin: object.pathOrigin ?? object.position, points: object.path ?? [], redo: [] });
     setShowPath(true);
+  };
+
+  const finishObjectPath = () => {
+    if (!pathDraft) return;
+    const object = objects.find((item) => item.id === pathDraft.objectId);
+    if (!object) return;
+    const points = [pathDraft.origin, ...pathDraft.points];
+    const end = keyframeTime + pathDuration;
+    const frames: CharacterKeyframe[] = points.map((value, index) => ({ time: Math.round((keyframeTime + index * pathDuration / (points.length - 1)) * frameRate) / frameRate, value }));
+    updateObject(object.id, { ...object, path: pathDraft.points, pathOrigin: pathDraft.origin, pathActionId: undefined, characterKeyframes: { ...object.characterKeyframes, position: [...(object.characterKeyframes?.position ?? []).filter((frame) => frame.time < keyframeTime || frame.time > end), ...frames].sort((a, b) => a.time - b.time) } });
+    setDuration((value) => Math.max(value, end)); setPathDraft(null); setToast("已生成移动路径关键帧");
   };
 
   const startCameraPath = (objectId: string, kind: "camera" | "target") => {
@@ -515,7 +529,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   };
 
   const toggleCharacterKeyframe = (objectId: string, property: CharacterProperty) => {
-    const object = objects.find((item) => item.id === objectId && item.type === "character");
+    const object = objects.find((item) => item.id === objectId && item.type !== "camera");
     if (!object || (property === "rotation" && object.pathAutoRotate)) return;
     const frames = object.characterKeyframes?.[property] ?? [];
     const exists = frames.some((frame) => Math.abs(frame.time - keyframeTime) < 0.0001);
@@ -540,27 +554,38 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     setDirty(true);
   };
 
+  const changeCameraEasing = (cameraId: string, property: "position" | "target", time: number, easing: CameraEasing) => {
+    const object = objects.find((item) => item.id === cameraId && item.type === "camera" && !item.locked);
+    if (!object) return;
+    const frames = [...(object.cameraKeyframes?.[property] ?? [])].sort((a, b) => a.time - b.time);
+    const index = frames.findIndex((frame) => frame.time === time);
+    if (index < 0 || index === frames.length - 1) return;
+    updateObject(cameraId, { ...object, cameraKeyframes: { ...object.cameraKeyframes, [property]: frames.map((frame, frameIndex) => frameIndex === index ? { ...frame, easing } : frame) } });
+  };
+
   const changeCameraValue = (property: CameraProperty, value: StagePoint | number) => {
     if (!selectedObject || selectedObject.type !== "camera") return;
     const frames = selectedObject.cameraKeyframes?.[property] ?? [];
+    const currentFrame = frames.find((frame) => Math.abs(frame.time - keyframeTime) < 0.0001);
     const nextFrames = frames.length
-      ? [...frames.filter((frame) => Math.abs(frame.time - keyframeTime) >= 0.0001), { time: keyframeTime, value }].sort((a, b) => a.time - b.time)
+      ? [...frames.filter((frame) => Math.abs(frame.time - keyframeTime) >= 0.0001), { ...currentFrame, time: keyframeTime, value }].sort((a, b) => a.time - b.time)
       : frames;
     updateObject(selectedObject.id, { ...selectedObject, [property]: value, cameraKeyframes: { ...selectedObject.cameraKeyframes, [property]: nextFrames } });
   };
 
   const transformObject = (id: string, next: StageObject) => {
     const previous = objects.find((object) => object.id === id);
-    const transform = previous?.type === "character" && previous.pathAutoRotate ? { ...next, rotation: previous.rotation } : next;
+    const transform = previous?.type !== "camera" && previous?.pathAutoRotate ? { ...next, rotation: previous.rotation } : next;
     const frames = transform.type === "camera" ? transform.cameraKeyframes?.position ?? [] : [];
+    const currentFrame = frames.find((frame) => Math.abs(frame.time - keyframeTime) < 0.0001);
     const positionFrames = frames.length
-      ? [...frames.filter((frame) => Math.abs(frame.time - keyframeTime) >= 0.0001), { time: keyframeTime, value: transform.position }].sort((a, b) => a.time - b.time)
+      ? [...frames.filter((frame) => Math.abs(frame.time - keyframeTime) >= 0.0001), { ...currentFrame, time: keyframeTime, value: transform.position }].sort((a, b) => a.time - b.time)
       : frames;
     if (transform.type === "camera") {
       updateObject(id, { ...transform, cameraKeyframes: { ...transform.cameraKeyframes, position: positionFrames } });
       return;
     }
-    if (transform.type === "character") {
+    {
       const characterKeyframes = { ...transform.characterKeyframes };
       (["position", "rotation", "scale"] as const).forEach((property) => {
         if (previous && transform[property].every((value, axis) => value === previous[property][axis])) return;
@@ -573,19 +598,18 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       updateObject(id, characterKeyframes.position?.length ? withCharacterPositionKeyframes(nextObject, characterKeyframes.position) : nextObject);
       return;
     }
-    updateObject(id, transform);
   };
 
-  const applyPose = async (objectId: string, preset: Pick<ActionPreset, "name" | "assetId">) => {
+  const applyPose = async (objectId: string, preset: Pick<ActionPreset, "name" | "assetId" | "motionUrl">) => {
     const target = objects.find((object) => object.id === objectId);
-    if (!target?.modelUrl || !preset.assetId) {
+    if (!target?.modelUrl || (!preset.assetId && !preset.motionUrl)) {
       setToast("当前角色无法应用该姿势");
       return;
     }
     setToast(`正在应用姿势：${preset.name}`);
     try {
-      const rotations = await bakeCharacterPose(target.modelUrl, `/api/motions/${preset.assetId}`);
-      setObjects((current) => current.map((object) => object.id === objectId ? { ...object, pose: { name: preset.name, assetId: preset.assetId, rotations } } : object));
+      const rotations = await bakeCharacterPose(target.modelUrl, preset.motionUrl ?? `/api/motions/${preset.assetId}`);
+      setObjects((current) => current.map((object) => object.id === objectId ? { ...object, pose: { name: preset.name, assetId: preset.assetId, motionUrl: preset.motionUrl, rotations } } : object));
       setSelectedBone(undefined);
       setPropertyTab("pose");
       setRightPanel(true);
@@ -627,12 +651,11 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
           position: [...(object.characterKeyframes?.position ?? []).filter((frame) => !frameTimes.has(frame.time)), ...positionFrames].sort((a, b) => a.time - b.time),
         },
       } : {}),
-      actions: [...(object.actions ?? []), { id: actionId, name: preset.name, kind: preset.kind, start, duration: preset.duration, motionAssetId: preset.assetId }],
+      actions: [...(object.actions ?? []), { id: actionId, name: preset.name, kind: preset.kind, start, duration: preset.duration, motionAssetId: preset.assetId, motionUrl: preset.motionUrl }],
     } : object));
     setActionObjectId(null);
     setPathActionOpen(false);
     if (pathActionOpen) setPathDraft(null);
-    setMode("dynamic");
     setTimelineOpen(true);
     setDuration((current) => Math.max(current, start + preset.duration));
     setDirty(true);
@@ -662,53 +685,29 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     setDirty(true);
   };
 
-  const save = () => {
-    let preview: string | undefined;
-    let captureFailed = false;
-    try {
-      const canvas = document.querySelector<HTMLCanvasElement>(".stage-preview-canvas canvas") ?? document.querySelector<HTMLCanvasElement>(".stage-main-canvas canvas");
-      preview = canvas?.toDataURL("image/png");
-      captureFailed = !preview;
-    } catch {
-      captureFailed = true;
-    }
-    try {
-      const previous = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-      localStorage.setItem(storageKey, JSON.stringify({
-        ...previous,
-        settings,
-        objects,
-        shots,
-        duration,
-        frameRate,
-        preview,
-        previewVideo: dirty ? undefined : previous.previewVideo,
-        previewDuration: dirty ? undefined : previous.previewDuration,
-        previewExportedAt: dirty ? undefined : previous.previewExportedAt,
-        savedAt: new Date().toISOString(),
-      }));
-      setDirty(false);
-      setToast(captureFailed ? "场景已保存，但镜头截图失败，本次仅保存场景数据" : "场景和镜头参考图已保存到本地");
-    } catch {
-      setToast("本地空间不足，请减少镜头素材后重试");
-    }
+  const save = async () => {
+    try { await documentState.save("手动保存", true); setToast("场景已保存"); }
+    catch (error) { setToast(stageError(error)); }
   };
 
-  const captureShot = useCallback(() => {
+  const captureShot = useCallback(async () => {
+    try {
     const canvas = document.querySelector<HTMLCanvasElement>(".stage-preview-canvas canvas") ?? document.querySelector<HTMLCanvasElement>(".stage-main-canvas canvas");
     if (!canvas) return;
     const shot: Shot = {
       id: `shot-${Date.now()}`,
-      name: `镜头 ${shots.length + 1}`,
-      image: canvas.toDataURL("image/png"),
+      name: `镜头 ${captures.length + 1}`,
+      cameraId: displayedCamera?.id,
+      image: await canvasHistoryApi.uploadAsset(canvas.toDataURL("image/png")),
       duration: 5,
     };
-    setShots((current) => [...current, shot]);
+    setCaptures((current) => [...current, shot]);
     setDirty(true);
     setToast("已添加到镜头素材");
-  }, [shots.length]);
+    } catch (error) { setToast(stageError(error)); }
+  }, [captures.length, displayedCamera?.id, setCaptures, setDirty]);
 
-  const addObject = (type: StageObject["type"], name?: string, groundPosition?: [number, number, number]) => {
+  const addObject = (type: StageObject["type"], name?: string, groundPosition?: [number, number, number], asset?: StageAsset) => {
     const count = objects.filter((object) => object.type === type).length + 1;
     const object: StageObject = {
       id: `${type}-${Date.now()}`,
@@ -718,7 +717,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
       locked: false,
-      ...(type === "character" ? { modelUrl: getCharacterModelUrl(name), modelFormat: "fbx" as const } : {}),
+      ...(asset ? { modelUrl: asset.url, modelFormat: asset.format === "image" ? undefined : asset.format } : type === "character" ? { modelUrl: getCharacterModelUrl(name), modelFormat: "fbx" as const } : {}),
     };
     setObjects((current) => [...current, object]);
     setSelectedId(object.id);
@@ -757,7 +756,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     const object = objects.find((item) => item.id === id);
     if (cameraShot && object?.type === "camera") return;
     setSelectedId(id);
-    if (object?.type === "camera") setActiveCameraId(id);
+    if (object?.type === "camera") { setActiveCameraId(id); setStoryboardPreview(false); }
   };
 
   const confirmCameraShot = () => {
@@ -766,26 +765,51 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     addCamera(cameraShot, getSubjectCameraView(subject, cameraShot));
   };
 
-  const importModel = (file: File, type: "character" | "prop") => {
-    const modelFormat = file.name.toLowerCase().endsWith(".fbx") ? "fbx" : file.name.toLowerCase().endsWith(".gltf") ? "gltf" : "glb";
-    const object: StageObject = {
-      id: `${type}-${Date.now()}`,
-      type,
-      name: file.name.replace(/\.(fbx|glb|gltf)$/i, ""),
-      position: [0, 0, 0],
-      rotation: [0, 0, 0],
-      scale: [1, 1, 1],
-      locked: false,
-      modelUrl: URL.createObjectURL(file),
-      modelFormat,
-    };
-    setObjects((current) => [...current, object]);
-    if (type === "character") setHideEmpty(false);
-    setSelectedId(object.id);
-    setPendingAsset(null);
-    setAssetsOpen(false);
-    setDirty(true);
-    setToast("模型已导入，当前会话可用");
+  const importModel = async (file: File, type: "character" | "prop") => {
+    setToast("正在保存模型资产…");
+    try {
+      const asset = await stageApi.uploadAsset(file, type);
+      setPendingAsset({ type, name: asset.name, asset });
+      setAssetsOpen(false);
+      setToast("模型已保存到我的资产，请点击场景放置");
+    } catch (error) { setToast(stageError(error)); }
+  };
+
+  const useSavedAsset = (asset: StageAsset) => {
+    if (asset.type === "background") {
+      updateSettings({ background: { kind: asset.kind ?? "plane", url: asset.url, name: asset.name } });
+      setAssetsOpen(false);
+    } else if (asset.type === "character" || asset.type === "prop") {
+      setPendingAsset({ type: asset.type, name: asset.name, asset }); setAssetsOpen(false);
+    }
+  };
+
+  const importBackground = async (file: File, kind: "panorama" | "plane") => {
+    setToast("正在保存背景…");
+    try { useSavedAsset(await stageApi.uploadAsset(file, "background", kind)); setToast("背景已保存到我的资产"); }
+    catch (error) { setToast(stageError(error)); }
+  };
+
+  const downloadAsset = async (url: string, name: string) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("下载失败，请重试");
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a"); anchor.href = objectUrl; anchor.download = name;
+    document.body.appendChild(anchor); anchor.click(); anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  };
+
+
+  const addMediaToCanvas = async (url: string, title: string, type: NodeType.ImageNode | NodeType.VideoNode) => {
+    try {
+      await documentState.save("使用素材前保存");
+      const stored = await canvasHistoryApi.load(canvasId);
+      if (!stored) throw new Error("画布不存在");
+      const source = stored.nodes.find((node) => node.id === nodeId);
+      const node = { id: crypto.randomUUID(), type, position: { x: (source?.position.x ?? 0) + 380, y: (source?.position.y ?? 0) + stored.nodes.filter((item) => item.type === type).length * 40 }, data: { ...NODE_DEFAULT_DATA[type], title, url }, style: { width: 320 } };
+      await canvasHistoryApi.save(canvasId, { ...stored, past: [...stored.past, { nodes: stored.nodes, edges: stored.edges }].slice(-50), future: [], nodes: [...stored.nodes, node] });
+      setToast("已添加到画布");
+    } catch (error) { setToast(stageError(error)); }
   };
 
   const duplicateObject = () => {
@@ -802,6 +826,10 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     if (!selectedObject || objects.length === 1) return;
     const remaining = objects.filter((object) => object.id !== selectedObject.id);
     setObjects(remaining);
+    if (selectedObject.type === "camera") {
+      if (mode === "dynamic") setShots((current) => current.filter((shot) => shot.cameraId !== selectedObject.id));
+      if (activeCameraId === selectedObject.id) setActiveCameraId(remaining.find((object) => object.type === "camera")?.id ?? "");
+    }
     if (pathDraft?.objectId === selectedObject.id) setPathDraft(null);
     if (actionObjectId === selectedObject.id) setActionObjectId(null);
     setSelectedId(remaining[0].id);
@@ -812,6 +840,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
+      if (historyOpen || agentBusy || exporting || !documentState.loaded || document.querySelector('[aria-modal="true"]') || target.closest("[role=dialog]")) return;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable) return;
       if (!["Delete", "Backspace"].includes(event.key) || timelineSelectionActive || !selectedObject || objects.length === 1) return;
       event.preventDefault();
@@ -819,102 +848,110 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [objects.length, selectedObject, timelineSelectionActive]);
+  }, [objects.length, selectedObject, timelineSelectionActive, historyOpen, agentBusy, exporting, documentState.loaded]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (historyOpen || agentBusy || exporting || !documentState.loaded || document.querySelector('[aria-modal="true"]') || target.closest("[role=dialog]") || target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); return; }
+      if (!selectedObject || selectedObject.locked || !event.key.startsWith("Arrow")) return;
+      event.preventDefault();
+      const delta = event.shiftKey ? 0.5 : 0.1;
+      const position = [...(selectedObject.type === "camera" ? getCameraValue(selectedObject, "position", currentTime) as StagePoint : getCharacterValue(selectedObject, "position", currentTime))] as StagePoint;
+      if (event.key === "ArrowLeft") position[0] -= delta;
+      if (event.key === "ArrowRight") position[0] += delta;
+      if (event.key === "ArrowUp") position[2] -= delta;
+      if (event.key === "ArrowDown") position[2] += delta;
+      transformObject(selectedObject.id, { ...selectedObject, position });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedObject, currentTime, historyOpen, agentBusy, exporting, documentState.loaded]);
 
   const exportVideo = async () => {
     if (exporting) return;
-    if (!contentDuration) {
-      setToast("请先在时间轴添加动作或关键帧");
-      return;
-    }
-    if (typeof MediaRecorder === "undefined") {
-      setToast("当前浏览器不支持视频导出");
-      return;
-    }
+    const source = exportSource === "current" ? previewCamera?.id ?? "" : exportSource;
+    const sourceCamera = source === "storyboard" ? objects.find((object) => object.id === shots[0]?.cameraId) : objects.find((object) => object.id === source);
+    const recordingDuration = source === "storyboard" ? storyboardDuration(shots) : duration;
+    if (!sourceCamera || recordingDuration <= 0) { setToast("请先选择有效机位或添加分镜"); return; }
+    if (source === "storyboard" && shots.some((shot) => !objects.some((object) => object.type === "camera" && object.id === shot.cameraId))) { setToast("分镜中存在已删除的机位，请重新选择"); return; }
+    if (typeof MediaRecorder === "undefined") { setToast("当前浏览器不支持视频导出"); return; }
+    const config = { source, ratio: sourceCamera.aspectRatio ?? "16:9" as AspectRatio, resolution: exportResolution, frameRate: exportFrameRate, simplify: simplifyCharacters, duration: recordingDuration };
     const previousLoop = loop;
     let stream: MediaStream | undefined;
     let recorder: MediaRecorder | undefined;
     try {
-      setPlaying(false);
-      setMode("dynamic");
-      setLoop(false);
-      setCurrentTime(0);
-      setExporting(true);
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
+      const ready = new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => { exportReady.current = null; reject(new Error("导出资源未能加载，请检查模型或背景后重试")); }, 30000);
+        exportReady.current = () => { clearTimeout(timer); exportReady.current = null; resolve(); };
+      });
+      setPlaying(false); setLoop(false); setCurrentTime(0); setExportConfig(config); setExporting(true); setExportOpen(false);
+      await ready;
       const canvas = document.querySelector<HTMLCanvasElement>(".stage-export-canvas canvas");
       if (!canvas?.captureStream) throw new Error("无法创建预演录制画布");
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((type) => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("当前浏览器不支持 WebM 录制");
-      stream = canvas.captureStream(frameRate);
-      recorder = new MediaRecorder(stream, { mimeType });
+      stream = canvas.captureStream(config.frameRate); recorder = new MediaRecorder(stream, { mimeType });
       const chunks: Blob[] = [];
       const stopped = new Promise<Blob>((resolve, reject) => {
         recorder!.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
         recorder!.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
         recorder!.onerror = () => reject(new Error("预演录制失败"));
       });
-      recorder.start(250);
-      setPlaying(true);
-      await new Promise((resolve) => window.setTimeout(resolve, contentDuration * 1000 + 150));
-      setPlaying(false);
-      recorder.stop();
+      recorder.start(250); setPlaying(true);
+      await new Promise((resolve) => window.setTimeout(resolve, recordingDuration * 1000 + 100));
+      setPlaying(false); recorder.stop();
       const blob = await stopped;
       if (!blob.size) throw new Error("录制的预演视频为空");
       stream.getTracks().forEach((track) => track.stop());
-      const previewVideo = await canvasHistoryApi.uploadAsset(await blobToDataUrl(blob));
-      const previous = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-      const exportedAt = new Date().toISOString();
-      localStorage.setItem(storageKey, JSON.stringify({
-        ...previous,
-        settings,
-        objects,
-        shots,
-        duration,
-        frameRate,
-        previewVideo,
-        previewDuration: contentDuration,
-        previewExportedAt: exportedAt,
-        savedAt: exportedAt,
-      }));
-      setDirty(false);
-      setToast("几何预演已导出，返回画布后可在视频节点使用");
-    } catch (error) {
-      setToast(error instanceof Error ? error.message : String(error));
-    } finally {
+      const previewVideo = await canvasHistoryApi.uploadAsset(await blobToDataUrl(blob), config.frameRate);
+      await documentState.persistExport({ previewVideo, previewDuration: recordingDuration, previewRatio: config.ratio, previewExportedAt: new Date().toISOString() });
+      setLastExportUrl(previewVideo);
+      setToast("预演视频已保存，可下载或返回画布使用");
+    } catch (error) { setToast(stageError(error)); }
+    finally {
       if (recorder?.state === "recording") recorder.stop();
       stream?.getTracks().forEach((track) => track.stop());
-      setPlaying(false);
-      setLoop(previousLoop);
-      setExporting(false);
+      setPlaying(false); setLoop(previousLoop); setExporting(false); setExportConfig(null);
     }
   };
 
-  const switchMode = (overwriteScene: boolean) => {
-    if (!overwriteScene) {
-      setObjects(DEFAULT_OBJECTS);
-      setSelectedId("");
-    }
-    setMode("dynamic");
-    setSwitchOpen(false);
-    setOverwrite(false);
-    setDirty(true);
+  const switchMode = async (overwriteScene: boolean) => {
+    try {
+      const poses: Record<string, StageObject["pose"]> = {};
+      if (overwriteScene && nextMode === "static") {
+        await Promise.all(objects.filter((object) => object.type === "character").map(async (object) => {
+          const action = object.actions?.find((item) => currentTime >= item.start && currentTime <= item.start + item.duration);
+          const motionUrl = action?.motionUrl ?? (action?.motionAssetId ? `/api/motions/${action.motionAssetId}` : undefined);
+          if (motionUrl && object.modelUrl) poses[object.id] = { name: "动态帧姿势", motionUrl, rotations: await bakeCharacterPose(object.modelUrl, motionUrl, currentTime - action!.start) };
+        }));
+      }
+      documentState.switchScene(nextMode, overwriteScene, currentTime);
+      if (Object.keys(poses).length) setObjects((current) => current.map((object) => poses[object.id] ? { ...object, pose: poses[object.id] } : object));
+      setSelectedId(""); setActiveCameraId(""); setPlaying(false); setCurrentTime(0);
+      setSwitchOpen(false); setOverwrite(false);
+    } catch (error) { setToast(stageError(error)); }
   };
 
-  const changeMode = (nextMode: "static" | "dynamic") => {
-    if (nextMode === "dynamic" && mode === "static") {
-      staticSnapshot.current = { settings, objects };
-      setSwitchOpen(true);
-      return;
-    }
-    setPlaying(false);
-    setMode(nextMode);
-    if (nextMode === "static" && staticSnapshot.current) {
-      setSettings(staticSnapshot.current.settings);
-      setObjects(staticSnapshot.current.objects);
-      setSelectedId("");
-    }
+  const changeMode = (next: StageMode) => {
+    if (next === mode || agentBusy || historyOpen) return;
+    setPlaying(false); setNextMode(next); setOverwrite(false); setSwitchOpen(true);
   };
+
+  const openHistory = async () => {
+    try {
+      documentState.suspendDraft(true);
+      historyDraft.current = structuredClone(documentState.current.current);
+      await documentState.loadRevisions(); setHistoryPreview(null); setHistoryOpen(true);
+    } catch (error) { documentState.suspendDraft(false); setToast(stageError(error)); }
+  };
+  const closeHistory = () => {
+    if (historyDraft.current) documentState.apply(historyDraft.current);
+    documentState.suspendDraft(false);
+    historyDraft.current = null; setHistoryOpen(false); setHistoryPreview(null);
+  };
+
 
   const scene = (
     <StageScene
@@ -923,6 +960,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       selectedId={cameraPresetDraft && cameraPresetDraft.step !== 3 ? "" : selectedId}
       tool={cameraShot ? "select" : tool}
       onViewChange={(view) => { directorView.current = view; }}
+      onModelDimensions={(id, dimensions) => setModelDimensions((current) => current[id]?.every((value, axis) => value === dimensions[axis]) ? current : { ...current, [id]: dimensions })}
       playing={playing}
       currentTime={sceneTime}
       resetKey={resetKey}
@@ -954,7 +992,7 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
       })}
       onPlace={(position) => {
         if (!pendingAsset) return;
-        addObject(pendingAsset.type, pendingAsset.name, position);
+        addObject(pendingAsset.type, pendingAsset.name, position, pendingAsset.asset);
         setPendingAsset(null);
       }}
     />
@@ -974,8 +1012,9 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
           <div key={object.id} role="button" tabIndex={0} aria-label={`选择对象 ${object.name}`} aria-pressed={selectedId === object.id} onClick={() => selectObject(object.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectObject(object.id); } }} className={`group flex h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-xs ${selectedId === object.id ? "bg-white/8 text-white" : "text-white/50 hover:bg-white/5"}`}>
             <ChevronRight size={11} className="text-white/25" />
             {type === "camera" ? <Camera size={13} /> : <Box size={13} />}
-            <span className="truncate">{object.name}</span>
+            <span className={`truncate ${object.visible === false ? "opacity-30" : ""}`}>{object.name}</span>
             <div className="ml-auto flex items-center">
+              {object.type !== "camera" && <IconButton label={object.visible === false ? "显示对象" : "隐藏对象"} className="size-6 opacity-0 group-hover:opacity-100" onClick={() => updateObject(object.id, { ...object, visible: object.visible === false })}>{object.visible === false ? <EyeOff size={12} /> : <Eye size={12} />}</IconButton>}
               <IconButton label={object.locked ? "解锁对象" : "锁定对象"} className="size-6 opacity-0 group-hover:opacity-100" onClick={() => updateObject(object.id, { ...object, locked: !object.locked })}>
                 {object.locked ? <Lock size={12} className="opacity-100" /> : <Unlock size={12} />}
               </IconButton>
@@ -1028,12 +1067,12 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
     const viewport = previewRef.current?.parentElement;
     if (!drag || !viewport) return;
     if (drag.kind === "resize") {
-      const maxWidth = Math.min(640, drag.left + drag.width - 12, (viewport.clientHeight - drag.top - 12) / 0.59);
+      const maxWidth = Math.min(640, drag.left + drag.width - 12, (viewport.clientHeight - drag.top - 12) / previewHeightRatio);
       const width = Math.max(Math.min(240, maxWidth), Math.min(drag.width + drag.x - event.clientX, maxWidth));
       setPreviewSize(width);
       setPreviewPosition({ left: drag.left + drag.width - width, top: drag.top });
     } else {
-      setPreviewPosition({ left: Math.max(12, Math.min(viewport.clientWidth - drag.width - 12, drag.left + event.clientX - drag.x)), top: Math.max(12, Math.min(viewport.clientHeight - drag.width * 0.59 - 12, drag.top + event.clientY - drag.y)) });
+      setPreviewPosition({ left: Math.max(12, Math.min(viewport.clientWidth - drag.width - 12, drag.left + event.clientX - drag.x)), top: Math.max(12, Math.min(viewport.clientHeight - drag.width * previewHeightRatio - 12, drag.top + event.clientY - drag.y)) });
     }
   };
   const stopPreviewDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -1043,22 +1082,23 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
   return (
     <main className="flex h-full min-h-[560px] w-full flex-col overflow-hidden bg-[#111] text-white select-none">
-      <header className="relative z-30 flex h-13 shrink-0 items-center border-b border-white/5 bg-[#1b1b1b] px-3">
-        <div className="flex items-center gap-2 text-xs font-medium"><span>3D导演台</span><IconButton label="快捷键" onClick={() => setShortcutsOpen(true)}><HelpCircle size={15} /></IconButton><IconButton label="保存" onClick={save}><Save size={15} /></IconButton><span className="text-[10px] text-white/30">{dirty ? "未保存" : "已保存"}</span></div>
+      <header inert={historyOpen || agentBusy || !documentState.loaded || exporting} className="relative z-30 flex h-13 shrink-0 items-center border-b border-white/5 bg-[#1b1b1b] px-3">
+        <div className="flex items-center gap-2 text-xs font-medium"><span>3D导演台</span><IconButton label="快捷键" onClick={() => setShortcutsOpen(true)}><HelpCircle size={15} /></IconButton><IconButton label="修订记录" active={historyOpen} onClick={() => void openHistory()}><History size={15} /></IconButton><IconButton label="保存" disabled={documentState.saving} onClick={() => void save()}><Save size={15} /></IconButton><span role="status" className="text-[10px] text-white/30">{documentState.saving ? "保存中…" : dirty ? "未保存" : "已保存"}</span></div>
         <div role="tablist" aria-label="3D导演台" className="absolute left-1/2 flex -translate-x-1/2 rounded-lg bg-black/25 p-1">
           {(["static", "dynamic"] as const).map((item) => <button key={item} type="button" role="tab" aria-selected={mode === item} onClick={() => changeMode(item)} className={`rounded-md px-4 py-1.5 text-xs ${mode === item ? "bg-white/10 text-white" : "text-white/35 hover:text-white/70"}`}>{item === "static" ? "静态预演" : "动态预演"}</button>)}
         </div>
         <div className="ml-auto flex items-center gap-1">
-          {mode === "dynamic" && <button type="button" disabled={exporting} onClick={exportVideo} className="mr-1 flex h-8 items-center gap-1.5 rounded-md px-3 text-xs text-white/60 hover:bg-white/8 hover:text-white disabled:opacity-40"><Download size={14} />{exporting ? "导出中" : "导出预演"}</button>}
-          <IconButton label="拍摄" onClick={captureShot}><Camera size={16} /></IconButton>
+          {mode === "dynamic" && <button type="button" disabled={exporting} onClick={() => { setExportSource(previewCamera?.id ?? "current"); setExportFrameRate(frameRate); setExportOpen(true); }} className="mr-1 flex h-8 items-center gap-1.5 rounded-md px-3 text-xs text-white/60 hover:bg-white/8 hover:text-white disabled:opacity-40"><Download size={14} />{exporting ? "导出中" : "导出预演"}</button>}
+          <IconButton label="拍摄" onClick={() => void captureShot()}><Camera size={16} /></IconButton>
           <IconButton label="镜头素材" active={shotsOpen} onClick={() => { setShotsOpen((open) => !open); setAssetsOpen(false); }}><Film size={16} /></IconButton>
-          <IconButton label="返回画布" onClick={() => router.push(`/pipeline/${canvasId}`)}><X size={17} /></IconButton>
+          <IconButton label="导演台 Agent" active={agentOpen} onClick={() => setAgentOpen((value) => !value)}><Sparkles size={16} /></IconButton>
+          <IconButton label="返回画布" onClick={() => { void (async () => { try { if (dirty) await documentState.save("离开前保存", true); router.push(`/pipeline/${canvasId}`); } catch (error) { setToast(stageError(error)); } })(); }}><X size={17} /></IconButton>
         </div>
       </header>
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div inert={historyOpen || agentBusy || !documentState.loaded || exporting} className="relative flex min-h-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1">
-        {assetsOpen && <AssetPanel onClose={() => { setAssetsOpen(false); setPendingAsset(null); }} onAdd={beginAddAsset} onImport={importModel} onEnvironment={(environment) => { const presets: Record<string, Partial<StageSettings>> = { 影棚: { backgroundColor: "#171717", groundColor: "#242424", environment }, 城市: { backgroundColor: "#202833", groundColor: "#30343a", environment }, 自然: { backgroundColor: "#26322d", groundColor: "#303b32", environment }, 纯黑: { backgroundColor: "#000000", groundColor: "#080808", environment } }; updateSettings(presets[environment]); }} />}
+        {assetsOpen && <AssetPanel canvasId={canvasId} onUseAsset={useSavedAsset} onImportBackground={importBackground} onCanvasBackground={(url, name, kind) => { void (async () => { try { const stableUrl = url.startsWith("data:") ? await canvasHistoryApi.uploadAsset(url) : url; updateSettings({ background: { kind, url: stableUrl, name } }); setAssetsOpen(false); } catch (error) { setToast(stageError(error)); } })(); }} onClose={() => { setAssetsOpen(false); setPendingAsset(null); }} onAdd={beginAddAsset} onImport={importModel} />}
         <section key="stage-viewport" ref={viewportRef} aria-label="3D viewport" className="relative min-w-0 flex-1 overflow-hidden"
           onDragOver={(event) => { if (event.dataTransfer.types.includes(STAGE_ASSET_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
           onDrop={(event) => {
@@ -1092,15 +1132,15 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
           {cameraShot && <div className="absolute left-1/2 top-4 z-40 flex w-[min(680px,calc(100%-140px))] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Focus size={20} /><span className="min-w-0 flex-1 text-xs">{selectedObject && selectedObject.type !== "camera" ? `${cameraShot} · ${selectedObject.name}` : "点击要拍摄的角色或物体"}</span><button type="button" aria-label="取消添加机位" onClick={() => setCameraShot(null)} className="rounded-md border border-white/10 px-3 py-2 text-xs text-white/65">取消</button><button type="button" aria-label="确认添加机位" disabled={!selectedObject || selectedObject.type === "camera"} onClick={confirmCameraShot} className="rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25">确认</button></div>}
 
-          {pathDraft && <div className="absolute left-1/2 top-4 z-40 flex w-[min(760px,calc(100%-180px))] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Route size={20} className="shrink-0 text-white/70" /><span className="min-w-0 flex-1 truncate text-xs text-white/65">已添加 {pathDraft.points.length} 个点 · 按住地面定点，向上拖动设置高度</span><IconButton label="显示或隐藏路径" active={showPath} onClick={() => setShowPath((visible) => !visible)}><Eye size={15} /></IconButton><IconButton label="撤销路径点" disabled={!pathDraft.points.length} onClick={() => setPathDraft((current) => { if (!current?.points.length) return current; const point = current.points[current.points.length - 1]; return { ...current, points: current.points.slice(0, -1), redo: [...current.redo, point] }; })}><Undo2 size={15} /></IconButton><IconButton label="重做路径点" disabled={!pathDraft.redo.length} onClick={() => setPathDraft((current) => { if (!current?.redo.length) return current; const point = current.redo[current.redo.length - 1]; return { ...current, points: [...current.points, point], redo: current.redo.slice(0, -1) }; })}><Redo2 size={15} /></IconButton><button type="button" className="flex items-center gap-1 rounded-md border border-white/10 px-3 py-2 text-xs text-white/60 hover:bg-white/8" onClick={() => { setPathDraft(null); setPathActionOpen(false); setFreeCameraMovement(false); }}><X size={13} />取消</button><button type="button" disabled={pathDraft.points.length < (pathDraft.kind === "character" ? 2 : 1)} className="flex items-center gap-1 rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => pathDraft.kind === "character" ? setPathActionOpen(true) : finishCameraPath()}><Check size={13} />完成</button></div>}
+          {pathDraft && <div className="absolute left-1/2 top-4 z-40 flex w-[min(760px,calc(100%-180px))] -translate-x-1/2 items-center gap-3 rounded-xl border border-white/10 bg-[#202020]/95 px-4 py-3 shadow-2xl"><Route size={20} className="shrink-0 text-white/70" /><span className="min-w-0 flex-1 truncate text-xs text-white/65">已添加 {pathDraft.points.length} 个点 · 按住地面定点，向上拖动设置高度</span>{pathDraft.kind === "character" && <label className="flex items-center gap-1 text-xs text-white/50"><NumericInput label="路径时长" value={pathDuration} min={0.1} max={600} step={0.1} onChange={setPathDuration} className="w-12 rounded bg-black/30 px-1 py-2" />秒</label>}<IconButton label="显示或隐藏路径" active={showPath} onClick={() => setShowPath((visible) => !visible)}><Eye size={15} /></IconButton><IconButton label="撤销路径点" disabled={!pathDraft.points.length} onClick={() => setPathDraft((current) => { if (!current?.points.length) return current; const point = current.points[current.points.length - 1]; return { ...current, points: current.points.slice(0, -1), redo: [...current.redo, point] }; })}><Undo2 size={15} /></IconButton><IconButton label="重做路径点" disabled={!pathDraft.redo.length} onClick={() => setPathDraft((current) => { if (!current?.redo.length) return current; const point = current.redo[current.redo.length - 1]; return { ...current, points: [...current.points, point], redo: current.redo.slice(0, -1) }; })}><Redo2 size={15} /></IconButton><button type="button" className="flex items-center gap-1 rounded-md border border-white/10 px-3 py-2 text-xs text-white/60 hover:bg-white/8" onClick={() => { setPathDraft(null); setPathActionOpen(false); setFreeCameraMovement(false); }}><X size={13} />取消</button><button type="button" disabled={pathDraft.points.length < 1} className="flex items-center gap-1 rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => pathDraft.kind === "character" ? (objects.find((object) => object.id === pathDraft.objectId)?.type === "prop" || pathMovement === "move" ? finishObjectPath() : setPathActionOpen(true)) : finishCameraPath()}><Check size={13} />完成</button></div>}
 
           {viewMenuOpen && <div className="absolute left-16 top-[290px] z-30 w-40 rounded-lg border border-white/10 bg-[#252525] p-2 shadow-xl"><Toggle label="显示网格" checked={settings.showGrid} onChange={(showGrid) => updateSettings({ showGrid })} /><Toggle label="显示地面" checked={settings.showGround} onChange={(showGround) => updateSettings({ showGround })} /><button type="button" className="mt-1 w-full rounded-md px-2 py-2 text-left text-xs text-white/55 hover:bg-white/8" onClick={() => { setResetKey((key) => key + 1); setViewMenuOpen(false); }}>重置导演视角</button></div>}
 
-          {previewOpen ? <div ref={previewRef} data-testid="camera-preview" className={`absolute z-[35] overflow-hidden rounded-xl border border-white/20 bg-black shadow-xl ${splitPreview ? "bottom-4 right-4 top-4" : ""}`} style={splitPreview ? { width: "42%" } : { ...(previewPosition ?? { right: 16, top: 16 }), width: previewSize, height: previewSize * 0.59 }}>
-            <div className="absolute inset-0"><StageScene settings={settings} objects={cameraPresetDraft ? cameraPresetObjects : objects} selectedId={cameraPresetDraft?.cameraId ?? previewCamera?.id ?? ""} tool={tool} preview playing={playing} currentTime={cameraPresetDraft?.step === 3 ? cameraPresetTime : cameraPresetDraft?.start ?? currentTime} /></div>
+          {previewOpen ? <div ref={previewRef} data-testid="camera-preview" className={`absolute z-[35] overflow-hidden rounded-xl border border-white/20 bg-black shadow-xl ${splitPreview ? "bottom-4 right-4 top-4" : ""}`} style={splitPreview ? { width: "42%" } : { ...(previewPosition ?? { right: 16, top: 16 }), width: previewSize, height: previewSize * previewHeightRatio }}>
+            <div className="absolute inset-0"><StageScene settings={settings} objects={cameraPresetDraft ? cameraPresetObjects : objects} selectedId={cameraPresetDraft?.cameraId ?? displayedCamera?.id ?? ""} tool={tool} preview playing={playing} currentTime={cameraPresetDraft?.step === 3 ? cameraPresetTime : cameraPresetDraft?.start ?? currentTime} /></div>
             <div className="absolute left-3 top-3 z-10 flex h-8 items-center rounded-md border border-white/10 bg-[#202020]/90 text-xs">
               <button type="button" aria-label="拖动机位预览" disabled={splitPreview} className="flex h-full touch-none items-center px-2 text-white/40 cursor-grab disabled:cursor-default" onPointerDown={(event) => startPreviewDrag(event, "move")} onPointerMove={updatePreviewDrag} onPointerUp={stopPreviewDrag} onPointerCancel={stopPreviewDrag}><MoreHorizontal size={14} /></button>
-              <button type="button" aria-label="选择预览机位" aria-expanded={cameraMenuOpen} onClick={() => setCameraMenuOpen((open) => !open)} className="flex h-full items-center gap-2 pr-2"><Aperture size={13} /><span className="max-w-32 truncate">{previewCamera?.name ?? "无机位"}</span><ChevronDown size={12} className="text-white/40" /></button>
+              <button type="button" aria-label="选择预览机位" aria-expanded={cameraMenuOpen} onClick={() => setCameraMenuOpen((open) => !open)} className="flex h-full items-center gap-2 pr-2"><Aperture size={13} /><span className="max-w-32 truncate">{displayedCamera?.name ?? "无机位"}</span><ChevronDown size={12} className="text-white/40" /></button>
             </div>
             {cameraMenuOpen && <div role="menu" aria-label="预览机位" className="absolute left-3 top-12 z-20 min-w-40 rounded-lg border border-white/10 bg-[#252525] p-1 shadow-xl">{objects.filter((object) => object.type === "camera").map((object) => <button type="button" role="menuitemradio" aria-checked={previewCamera?.id === object.id} key={object.id} onClick={() => { selectObject(object.id); setCameraMenuOpen(false); }} className="flex w-full items-center justify-between gap-3 rounded px-2 py-2 text-left text-xs hover:bg-white/10">{object.name}{previewCamera?.id === object.id && <Check size={12} />}</button>)}<button type="button" role="menuitem" onClick={() => { beginAddAsset("camera", "当前视角"); setCameraMenuOpen(false); }} className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-white/60 hover:bg-white/10"><Plus size={12} />添加当前视角</button></div>}
             <IconButton label="收起机位预览" className="absolute right-3 top-3 z-10 bg-[#202020]/90" onClick={closePreview}><ChevronDown size={15} /></IconButton>
@@ -1118,9 +1158,9 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
 
         {rightPanel && <aside className="relative z-20 flex w-[300px] shrink-0 flex-col border-l border-white/5 bg-[#1b1b1b]">
           <section className="flex h-[38%] min-h-[205px] flex-col border-b-[5px] border-[#111]"><div className="flex h-12 shrink-0 items-center gap-2 px-3 text-xs font-medium"><List size={15} /><h2>对象</h2><IconButton label="收起对象与属性面板" className="ml-auto" onClick={() => setRightPanel(false)}><PanelRightClose size={14} /></IconButton></div><div className="mx-3 mb-2 flex h-9 items-center gap-2 rounded-md bg-white/[0.055] px-2"><Search size={14} className="text-white/30" /><input aria-label="搜索对象" placeholder="搜索对象" value={search} onChange={(event) => setSearch(event.target.value)} className="min-w-0 flex-1 bg-transparent text-xs text-white/75 outline-none placeholder:text-white/25" /></div><div className="min-h-0 flex-1 overflow-y-auto">{renderObjectGroup("camera", "机位", cameras)}{renderObjectGroup("character", "角色", characters)}{renderObjectGroup("prop", "物体", props)}{!cameras.length && !characters.length && !props.length && <p className="py-8 text-center text-xs text-white/25">未找到对象</p>}</div></section>
-          <section className="min-h-0 flex-1 overflow-y-auto px-3 pb-5 [&_input[type=number]]:[font-variant-numeric:tabular-nums]"><div className="sticky top-0 z-10 flex h-12 items-center gap-2 bg-[#1b1b1b] text-xs font-medium"><SlidersHorizontal size={14} /><h2>属性</h2></div>{mode === "static" && selectedObject?.type === "character" && <div role="tablist" aria-label="角色属性" className="mb-4 grid grid-cols-2 rounded-lg bg-black/25 p-1">{(["object", "pose"] as const).map((tab) => <button key={tab} type="button" role="tab" aria-selected={propertyTab === tab} onClick={() => setPropertyTab(tab)} className={propertyTab === tab ? "rounded-md py-2 text-xs bg-white/10 text-white" : "rounded-md py-2 text-xs text-white/35 hover:text-white/70"}>{tab === "object" ? "对象" : "姿势"}</button>)}</div>}{propertyTab === "pose" && mode === "static" && selectedObject?.type === "character" ? <PosePanel object={selectedObject} selectedBone={selectedBone} onChange={(boneName, rotation) => updatePoseBone(selectedObject.id, boneName, rotation)} onReset={() => { if (selectedObject.pose?.assetId) void applyPose(selectedObject.id, selectedObject.pose); }} /> : <>{!selectedObject && <><div className="mb-2 flex items-center text-xs text-white/50"><span>环境预设</span><div className="relative ml-auto"><button type="button" aria-label="环境预设" className="flex h-8 w-32 items-center justify-between rounded-md bg-white/[0.045] px-2 text-white/65" onClick={() => setEnvironmentOpen((open) => !open)}>{settings.environment}<ChevronDown size={12} /></button>{environmentOpen && <div className="absolute right-0 top-9 z-30 w-32 rounded-md border border-white/10 bg-[#292929] p-1 shadow-xl">{ENVIRONMENTS.map((environment) => <button type="button" key={environment} className="flex w-full items-center justify-between rounded px-2 py-2 text-left text-xs text-white/60 hover:bg-white/8" onClick={() => { const presets: Record<string, Partial<StageSettings>> = { 影棚: { backgroundColor: "#171717", groundColor: "#242424", environment }, 城市: { backgroundColor: "#202833", groundColor: "#30343a", environment }, 自然: { backgroundColor: "#26322d", groundColor: "#303b32", environment }, 纯黑: { backgroundColor: "#000000", groundColor: "#080808", environment } }; updateSettings(presets[environment]); setEnvironmentOpen(false); }}>{environment}{settings.environment === environment && <Check size={12} />}</button>)}</div>}</div></div><ColorField label="背景颜色" value={settings.backgroundColor} onChange={(backgroundColor) => updateSettings({ backgroundColor })} /><ColorField label="地面颜色" value={settings.groundColor} onChange={(groundColor) => updateSettings({ groundColor })} /><Toggle label="显示地面" checked={settings.showGround} onChange={(showGround) => updateSettings({ showGround })} /><NumberField label="地面不透明度" value={settings.groundOpacity} min={0} max={100} step={1} suffix="%" onChange={(groundOpacity) => updateSettings({ groundOpacity })} /><NumberField label="曝光" value={settings.exposure} min={0} max={3} step={0.01} onChange={(exposure) => updateSettings({ exposure })} /><Toggle label="显示网格" checked={settings.showGrid} onChange={(showGrid) => updateSettings({ showGrid })} />
+          <section className="min-h-0 flex-1 overflow-y-auto px-3 pb-5 [&_input[type=number]]:[font-variant-numeric:tabular-nums]"><div className="sticky top-0 z-10 flex h-12 items-center gap-2 bg-[#1b1b1b] text-xs font-medium"><SlidersHorizontal size={14} /><h2>属性</h2></div>{mode === "static" && selectedObject?.type === "character" && <div role="tablist" aria-label="角色属性" className="mb-4 grid grid-cols-2 rounded-lg bg-black/25 p-1">{(["object", "pose"] as const).map((tab) => <button key={tab} type="button" role="tab" aria-selected={propertyTab === tab} onClick={() => setPropertyTab(tab)} className={propertyTab === tab ? "rounded-md py-2 text-xs bg-white/10 text-white" : "rounded-md py-2 text-xs text-white/35 hover:text-white/70"}>{tab === "object" ? "对象" : "姿势"}</button>)}</div>}{propertyTab === "pose" && mode === "static" && selectedObject?.type === "character" ? <PosePanel object={selectedObject} selectedBone={selectedBone} onChange={(boneName, rotation) => updatePoseBone(selectedObject.id, boneName, rotation)} onReset={() => { if (selectedObject.pose?.assetId || selectedObject.pose?.motionUrl) void applyPose(selectedObject.id, selectedObject.pose); }} /> : <>{!selectedObject && <><div className="mb-2 flex items-center text-xs text-white/50"><span>环境预设</span><div className="relative ml-auto"><button type="button" aria-label="环境预设" className="flex h-8 w-32 items-center justify-between rounded-md bg-white/[0.045] px-2 text-white/65" onClick={() => setEnvironmentOpen((open) => !open)}>{settings.environment}<ChevronDown size={12} /></button>{environmentOpen && <div className="absolute right-0 top-9 z-30 w-32 rounded-md border border-white/10 bg-[#292929] p-1 shadow-xl">{ENVIRONMENTS.map((environment) => <button type="button" key={environment} className="flex w-full items-center justify-between rounded px-2 py-2 text-left text-xs text-white/60 hover:bg-white/8" onClick={() => { const presets: Record<string, Partial<StageSettings>> = { 影棚: { backgroundColor: "#171717", groundColor: "#242424", environment }, 城市: { backgroundColor: "#202833", groundColor: "#30343a", environment }, 自然: { backgroundColor: "#26322d", groundColor: "#303b32", environment }, 纯黑: { backgroundColor: "#000000", groundColor: "#080808", environment } }; updateSettings(presets[environment]); setEnvironmentOpen(false); }}>{environment}{settings.environment === environment && <Check size={12} />}</button>)}</div>}</div></div>{settings.background && <div className="mb-3 rounded-lg bg-white/5 p-3 text-xs text-white/55"><div className="flex items-center justify-between"><span className="truncate">{settings.background.name} · {settings.background.kind === "panorama" ? "全景" : "平面"}</span><button type="button" aria-label="移除背景" onClick={() => updateSettings({ background: undefined })}><X size={13} /></button></div><NumberField label="背景旋转" value={settings.background.rotation ?? 0} min={-180} max={180} step={1} suffix="°" onChange={(rotation) => updateSettings({ background: { ...settings.background!, rotation } })} /></div>}<ColorField label="背景颜色" value={settings.backgroundColor} onChange={(backgroundColor) => updateSettings({ backgroundColor })} /><ColorField label="地面颜色" value={settings.groundColor} onChange={(groundColor) => updateSettings({ groundColor })} /><Toggle label="显示地面" checked={settings.showGround} onChange={(showGround) => updateSettings({ showGround })} /><NumberField label="地面不透明度" value={settings.groundOpacity} min={0} max={100} step={1} suffix="%" onChange={(groundOpacity) => updateSettings({ groundOpacity })} /><NumberField label="曝光" value={settings.exposure} min={0} max={3} step={0.01} onChange={(exposure) => updateSettings({ exposure })} /><Toggle label="显示网格" checked={settings.showGrid} onChange={(showGrid) => updateSettings({ showGrid })} />
           <LightEditor title="主光" light={settings.mainLight} onChange={(patch) => updateLight("mainLight", patch)} main /><div className="my-3 h-px bg-white/5" /><LightEditor title="补光" light={settings.fillLight} onChange={(patch) => updateLight("fillLight", patch)} /><div className="my-3 h-px bg-white/5" /><LightEditor title="轮廓光" light={settings.rimLight} onChange={(patch) => updateLight("rimLight", patch)} /></>}
-          {selectedObject?.type === "camera" ? <div className="mt-5 border-t border-white/8 pt-4"><h3 className="mb-3 text-xs text-white/75">{selectedObject.name} · 镜头属性</h3><CameraPanel object={selectedObject} currentTime={currentTime} keyframeTime={keyframeTime} onChange={changeCameraValue} onToggleKeyframe={(property) => toggleCameraKeyframe(selectedObject.id, property)} /></div> : selectedObject?.type === "character" ? <div className="mt-5 border-t border-white/8 pt-4"><h3 className="mb-3 text-xs text-white/75">{selectedObject.name} · 变换</h3><CharacterPanel object={selectedObject} currentTime={currentTime} keyframeTime={keyframeTime} onChange={(property, value) => transformObject(selectedObject.id, { ...selectedObject, [property]: value })} onToggleKeyframe={(property) => toggleCharacterKeyframe(selectedObject.id, property)} onAutoRotateChange={(checked) => { updateObject(selectedObject.id, { ...selectedObject, pathAutoRotate: checked }); if (checked && tool === "rotate") setTool("translate"); }} /></div> : selectedObject && <div className="mt-5 border-t border-white/8 pt-4"><h3 className="mb-3 text-xs text-white/75">{selectedObject.name} · 变换</h3><div className="space-y-2">{(["position", "rotation", "scale"] as const).map((key) => <div key={key} className="flex items-center gap-1 text-[10px] text-white/40"><span className="w-8">{key === "position" ? "位置" : key === "rotation" ? "旋转" : "缩放"}</span>{selectedObject[key].map((value, index) => <NumericInput key={index} label={`${key} ${index}`} step={key === "rotation" ? 1 : 0.1} value={Number((key === "rotation" ? value * 180 / Math.PI : value).toFixed(2))} disabled={selectedObject.locked} onChange={(nextValue) => { const values = [...selectedObject[key]] as [number, number, number]; values[index] = key === "rotation" ? nextValue * Math.PI / 180 : nextValue; transformObject(selectedObject.id, { ...selectedObject, [key]: values }); }} className="h-8 min-w-0 flex-1 rounded bg-white/[0.045] px-1 text-center text-white/65 outline-none disabled:opacity-40" />)}</div>)}</div></div>}</>}
+          {selectedObject?.type === "camera" ? <div className="mt-5 border-t border-white/8 pt-4"><h3 className="mb-3 text-xs text-white/75">{selectedObject.name} · 镜头属性</h3><CameraPanel object={selectedObject} currentTime={currentTime} keyframeTime={keyframeTime} onChange={changeCameraValue} onToggleKeyframe={(property) => toggleCameraKeyframe(selectedObject.id, property)} /><label className="mt-3 flex items-center justify-between text-xs text-white/55">画幅比例<select aria-label="画幅比例" value={selectedObject.aspectRatio ?? "16:9"} onChange={(event) => patchObject({ aspectRatio: event.target.value as AspectRatio })} className="rounded-md bg-[#333] px-3 py-2">{ASPECT_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}</select></label></div> : selectedObject?.type === "character" ? <div className="mt-5 border-t border-white/8 pt-4"><h3 className="mb-3 text-xs text-white/75">{selectedObject.name} · 变换</h3><CharacterPanel object={selectedObject} currentTime={currentTime} keyframeTime={keyframeTime} onChange={(property, value) => transformObject(selectedObject.id, { ...selectedObject, [property]: value })} onToggleKeyframe={(property) => toggleCharacterKeyframe(selectedObject.id, property)} onAutoRotateChange={(checked) => { updateObject(selectedObject.id, { ...selectedObject, pathAutoRotate: checked }); if (checked && tool === "rotate") setTool("translate"); }} /></div> : selectedObject && <ObjectPanel object={selectedObject} currentTime={currentTime} keyframeTime={keyframeTime} baseDimensions={modelDimensions[selectedObject.id]} onTransform={(property, value) => transformObject(selectedObject.id, { ...selectedObject, [property]: value })} onToggleKeyframe={(property) => toggleCharacterKeyframe(selectedObject.id, property)} onPatch={patchObject} />}</>}
           </section>
         </aside>}
         {!rightPanel && <IconButton label="展开对象与属性面板" className="absolute right-3 top-3 z-30 bg-[#202020]" onClick={() => setRightPanel(true)}><PanelRightOpen size={16} /></IconButton>}
@@ -1148,25 +1188,26 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
           zoom={timelineZoom}
           shots={shots}
           cameras={objects.filter((object) => object.type === "camera")}
-          characters={objects.filter((object) => object.type === "character")}
+          characters={objects.filter((object) => object.type !== "camera")}
           selectedCameraId={selectedId}
           onToggle={() => setTimelineOpen((open) => !open)}
-          onPlayingChange={setPlaying}
+          onPlayingChange={(value) => { if (value && shots.length) setStoryboardPreview(true); setPlaying(value); }}
           onLoopChange={setLoop}
           onHideEmptyChange={setHideEmpty}
-          onTimeChange={cameraPresetDraft?.step === 3 ? setCameraPresetTime : setCurrentTime}
-          onDurationChange={setDuration}
-          onFrameRateChange={setFrameRate}
+          onTimeChange={cameraPresetDraft?.step === 3 ? setCameraPresetTime : (value) => { setCurrentTime(value); if (shots.length) setStoryboardPreview(true); }}
+          onDurationChange={(value) => { setDuration(value); setDirty(true); }}
+          onFrameRateChange={(value) => { setFrameRate(value); setDirty(true); }}
           onZoomChange={setTimelineZoom}
-          onCaptureShot={captureShot}
+          onCaptureShot={() => setStoryboardOpen(true)}
           onCameraSelect={(id) => { selectObject(id); setRightPanel(true); }}
           onCharacterSelect={(id) => { setSelectedId(id); setRightPanel(true); }}
           onCharacterAction={setActionObjectId}
-          onCharacterPath={(id) => startPath(id)}
+          onCharacterPath={startPath}
           onCameraPath={startCameraPath}
           onCameraPreset={openCameraPresets}
           onCameraMotionMove={moveCameraMotion}
           onCameraMotionDelete={deleteCameraMotion}
+          onCameraCurveChange={changeCameraEasing}
           onSelectionActiveChange={setTimelineSelectionActive}
           onCameraKeyframesDelete={deleteCameraKeyframes}
           onCharacterKeyframesDelete={deleteCharacterKeyframes}
@@ -1174,19 +1215,28 @@ export default function DirectorStage({ nodeId }: { nodeId: string }) {
         />}
       </div>
 
-      {shotsOpen && <aside className="absolute right-3 top-16 z-40 w-72 rounded-xl border border-white/10 bg-[#242424] p-3 shadow-2xl"><div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 text-xs"><Film size={14} />镜头素材</h2><IconButton label="关闭镜头素材" className="size-6" onClick={() => setShotsOpen(false)}><X size={13} /></IconButton></div>{shots.length ? <div className="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto">{shots.map((shot, index) => <button type="button" key={shot.id} className="overflow-hidden rounded-lg border border-white/8 bg-black/20 text-left hover:border-white/25" onClick={() => { setCurrentTime(index * shot.duration); setMode("dynamic"); setShotsOpen(false); }}><img src={shot.image} alt={shot.name} className="aspect-video w-full object-cover" /><div className="flex justify-between p-2 text-[10px] text-white/50"><span>{shot.name}</span><span>{shot.duration}s</span></div></button>)}</div> : <div className="py-10 text-center text-xs text-white/30"><Camera size={24} className="mx-auto mb-3" />点击顶部拍摄按钮添加镜头</div>}<button type="button" onClick={captureShot} className="mt-3 flex w-full items-center justify-center gap-2 rounded-md bg-white/8 py-2 text-xs text-white/65 hover:bg-white/12"><Plus size={13} />拍摄当前机位</button></aside>}
+      {shotsOpen && <aside className="absolute right-3 top-16 z-40 w-80 rounded-xl border border-white/10 bg-[#242424] p-3 shadow-2xl"><div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 text-xs"><Film size={14} />镜头素材</h2><IconButton label="关闭镜头素材" className="size-6" onClick={() => setShotsOpen(false)}><X size={13} /></IconButton></div>{captures.length ? <div className="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto">{captures.map((shot) => <div key={shot.id} className="overflow-hidden rounded-lg border border-white/8 bg-black/20"><img src={shot.image} alt={shot.name} className="aspect-video w-full object-cover" /><div className="p-2 text-[10px] text-white/60">{shot.name}<div className="mt-2 flex gap-2"><button type="button" onClick={() => void addMediaToCanvas(shot.image, shot.name, NodeType.ImageNode)}>用于画布</button><button type="button" aria-label={`下载${shot.name}`} onClick={() => void downloadAsset(shot.image, `${shot.name}.png`).catch((error) => setToast(stageError(error)))}><Download size={12} /></button><button type="button" aria-label={`删除${shot.name}`} className="ml-auto" onClick={() => { setCaptures((items) => items.filter((item) => item.id !== shot.id)); setDirty(true); }}><Trash2 size={12} /></button></div></div></div>)}</div> : <div className="py-10 text-center text-xs text-white/30"><Camera size={24} className="mx-auto mb-3" />点击顶部拍摄按钮添加镜头</div>}<button type="button" onClick={() => void captureShot()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-md bg-white/8 py-2 text-xs text-white/65 hover:bg-white/12"><Plus size={13} />拍摄当前机位</button></aside>}
+      {lastExportUrl && !exporting && <div className="absolute bottom-4 left-4 z-40 flex gap-3 rounded-lg border border-white/10 bg-[#252525] px-3 py-2 text-xs text-white/65"><span>预演已导出</span><button type="button" onClick={() => void downloadAsset(lastExportUrl, "导演台预演.mp4").catch((error) => setToast(stageError(error)))}>下载</button><button type="button" onClick={() => void addMediaToCanvas(lastExportUrl, "导演台预演", NodeType.VideoNode)}>用于画布</button><button type="button" aria-label="关闭导出结果" onClick={() => setLastExportUrl("")}><X size={12} /></button></div>}
+      {storyboardOpen && <ShotEditor shots={shots} cameras={objects.filter((object) => object.type === "camera")} onChange={(items) => { setShots(items); setDuration((value) => Math.max(value, storyboardDuration(items))); setDirty(true); }} onClose={() => setStoryboardOpen(false)} />}
+      {exportOpen && <ExportDialog cameras={objects.filter((object) => object.type === "camera")} cameraId={previewCamera?.id} source={exportSource} resolution={exportResolution} frameRate={exportFrameRate} simplify={simplifyCharacters} ratio={(objects.find((object) => object.id === (exportSource === "storyboard" ? shots[0]?.cameraId : exportSource)) ?? previewCamera)?.aspectRatio ?? "16:9"} duration={exportSource === "storyboard" ? storyboardDuration(shots) : duration} hasShots={shots.length > 0} onSource={setExportSource} onResolution={setExportResolution} onFrameRate={setExportFrameRate} onSimplify={setSimplifyCharacters} onClose={() => setExportOpen(false)} onExport={() => void exportVideo()} />}
+      {agentOpen && <div className="absolute bottom-0 right-0 top-13 z-50 w-[min(430px,100vw)] border-l border-white/10 bg-[#171717]"><StageAgentPanel canvasId={canvasId} nodeId={nodeId} beforeSend={async () => { setPlaying(false); await documentState.save("Agent 修改前保存", true); }} onSceneChanged={() => documentState.load()} onBusyChange={setAgentBusy} onClose={() => setAgentOpen(false)} /></div>}
+      {historyOpen && <aside role="dialog" aria-label="修订记录" className="absolute bottom-0 right-0 top-13 z-50 flex w-80 flex-col border-l border-white/10 bg-[#242424] p-4"><div className="flex items-center justify-between text-sm">修订记录<IconButton label="关闭修订记录" onClick={closeHistory}><X size={15} /></IconButton></div><p className="my-3 text-xs leading-5 text-white/40">选择版本预览，应用后保存为新版本。当前未保存内容会保留至关闭预览。</p><div className="min-h-0 flex-1 space-y-2 overflow-y-auto">{documentState.revisions.map((item) => <button type="button" key={item.revision} aria-pressed={historyPreview?.revision === item.revision} className={`w-full rounded-lg border p-3 text-left text-xs ${historyPreview?.revision === item.revision ? "border-white/50 bg-white/10" : "border-white/10"}`} onClick={() => { setPlaying(false); setHistoryPreview(item); documentState.apply(item.snapshot); }}><span className="block text-white/80">版本 {item.revision} · {item.label}</span><span className="mt-2 block text-white/35">{new Date(item.savedAt).toLocaleString()}</span></button>)}{!documentState.revisions.length && <p className="py-8 text-center text-xs text-white/35">保存场景后产生修订记录</p>}</div><div className="mt-4 flex justify-end gap-2"><button type="button" className="rounded-md px-3 py-2 text-xs text-white/60" onClick={closeHistory}>取消预览</button><button type="button" disabled={!historyPreview} className="rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => { if (!historyPreview) return; void documentState.applyRevision(historyPreview).then(() => { historyDraft.current = null; documentState.suspendDraft(false); setHistoryOpen(false); setHistoryPreview(null); setToast("历史版本已应用并保存"); }).catch((error) => setToast(stageError(error))); }}>应用版本</button></div></aside>}
+      {!documentState.loaded && <div role="status" className="absolute inset-0 z-[90] flex flex-col items-center justify-center gap-4 bg-[#111]/95 text-sm text-white/60">{documentState.error || "正在加载导演台…"}{documentState.error && <button type="button" className="rounded-md bg-white px-4 py-2 text-xs text-black" onClick={() => void documentState.load(true).catch((error) => setToast(stageError(error)))}>重试加载</button>}</div>}
+      {documentState.loaded && documentState.error && <div role="alert" className="absolute left-1/2 top-16 z-[70] -translate-x-1/2 rounded-lg border border-red-300/20 bg-[#382323] px-4 py-3 text-xs text-red-100">{documentState.error} · 当前编辑已保留</div>}
 
       {actionObjectId && <ActionPanel poseMode={mode === "static"} onClose={() => setActionObjectId(null)} onSelect={selectAction} />}
       {pathActionOpen && pathDraft && <ActionPanel pathMode onClose={() => setPathActionOpen(false)} onSelect={selectAction} />}
       {cameraPresetCameraId && <CameraPresetDialog onClose={() => setCameraPresetCameraId(null)} onSelect={startCameraPreset} onCustom={startCustomCameraMovement} />}
 
-      {switchOpen && <StageModal title="将静态预演场景应用于动态预演？" onClose={() => { setSwitchOpen(false); setOverwrite(false); }}><p className="text-xs leading-6 text-white/45">复制静态预演中的内容，保留演出时间轴，不复制角色姿势。时间轴中的角色须仍在静态预演中。</p><label className="my-5 flex cursor-pointer items-center gap-2 text-xs text-white/65"><input type="checkbox" checked={overwrite} onChange={(event) => setOverwrite(event.target.checked)} className="accent-white" />确认覆盖动态预演场景</label><div className="flex justify-end gap-2"><button type="button" className="rounded-md px-3 py-2 text-xs text-white/55 hover:bg-white/8" onClick={() => switchMode(false)}>不同步，直接切换</button><button type="button" disabled={!overwrite} className="rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => switchMode(true)}>覆盖并切换</button></div></StageModal>}
-      {shortcutsOpen && <StageModal title="快捷键" onClose={() => setShortcutsOpen(false)}><div className="space-y-1">{[...TOOL_ITEMS.map((item) => [item.label, item.key]), ["落到地面", "G"], ["播放 / 暂停", "Space"]].map(([label, key]) => <div key={label} className="flex items-center justify-between border-b border-white/5 py-3 text-xs text-white/55"><span>{label}</span><kbd className="rounded border border-white/10 bg-black/20 px-2 py-1 text-white/75">{key}</kbd></div>)}</div></StageModal>}
-      {exporting && <div role="dialog" aria-label="正在导出几何预演" className="fixed inset-0 z-[80] flex flex-col items-center justify-center gap-4 bg-black/85">
-        <div className="aspect-video w-[min(80vw,1280px)] overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl">
-          <StageScene canvasClassName="stage-export-canvas" settings={settings} objects={objects} selectedId={previewCamera?.id ?? ""} tool={tool} preview playing={playing} currentTime={currentTime} />
+      {switchOpen && <StageModal title={nextMode === "dynamic" ? "将静态预演场景应用于动态预演？" : "将当前动态预演帧用于静态预演？"} onClose={() => { setSwitchOpen(false); setOverwrite(false); }}><p className="text-xs leading-6 text-white/45">{nextMode === "dynamic" ? "同步当前场景布局，保留相同对象的演出时间轴，不复制静态角色姿势。" : "将当前时间点的机位、对象位置和角色姿势复制到静态预演。"}</p><label className="my-5 flex cursor-pointer items-center gap-2 text-xs text-white/65"><input type="checkbox" checked={overwrite} onChange={(event) => setOverwrite(event.target.checked)} className="accent-white" />确认同步到{nextMode === "dynamic" ? "动态" : "静态"}预演</label><div className="flex justify-end gap-2"><button type="button" className="rounded-md px-3 py-2 text-xs text-white/55 hover:bg-white/8" onClick={() => void switchMode(false)}>不同步，直接切换</button><button type="button" disabled={!overwrite} className="rounded-md bg-white px-3 py-2 text-xs text-black disabled:opacity-25" onClick={() => void switchMode(true)}>同步并切换</button></div></StageModal>}
+      {shortcutsOpen && <StageModal title="快捷键" onClose={() => setShortcutsOpen(false)}><div className="max-h-[65vh] space-y-1 overflow-y-auto">{[...TOOL_ITEMS.map((item) => [item.label, item.key]), ["落到地面", "G"], ["移动视角", "W A S D Q E"], ["旋转视角", "I J K L"], ["加速移动", "Shift"], ["缩小 / 放大视角", "− / ="], ["移动选中对象", "方向键 · Shift 加速"], ["保存场景", "⌘ / Ctrl + S"], ["播放 / 暂停", "Space"]].map(([label, key]) => <div key={label} className="flex items-center justify-between border-b border-white/5 py-3 text-xs text-white/55"><span>{label}</span><kbd className="rounded border border-white/10 bg-black/20 px-2 py-1 text-white/75">{key}</kbd></div>)}</div></StageModal>}
+      {exporting && exportConfig && <div role="dialog" aria-label="正在导出几何预演" className="fixed inset-0 z-[80] flex flex-col items-center justify-center gap-4 bg-black/85">
+        <div className="relative" style={{ width: exportSize[0] * exportScale, height: exportSize[1] * exportScale }}>
+          <div className="absolute left-1/2 top-1/2 overflow-hidden ring-1 ring-white/15 bg-black" style={{ width: exportSize[0], height: exportSize[1], transform: `translate(-50%, -50%) scale(${exportScale})` }}>
+            <StageScene canvasClassName="stage-export-canvas" settings={settings} objects={objects.map((object) => object.type === "camera" ? { ...object, aspectRatio: exportConfig.ratio } : object)} selectedId={exportCamera?.id ?? ""} tool={tool} onReady={() => exportReady.current?.()} simplifyCharacters={exportConfig.simplify} preview playing={playing} currentTime={currentTime} />
+          </div>
         </div>
-        <div role="status" className="text-xs text-white/65">正在录制 {contentDuration.toFixed(2)} 秒几何预演，请保持当前页面打开…</div>
+        <div role="status" className="text-xs text-white/65">正在录制 {exportConfig.duration.toFixed(2)} 秒预演（{exportConfig.frameRate} fps），请保持当前页面打开…</div>
       </div>}
       {toast && <div role="status" className="absolute bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-lg border border-white/10 bg-[#2b2b2b] px-4 py-2.5 text-xs text-white/75 shadow-xl">{toast}</div>}
     </main>

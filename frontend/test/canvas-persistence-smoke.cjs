@@ -223,22 +223,35 @@ async function main() {
 
   const patches = [];
   const liveListeners = new Set();
+  let eventSyncs = 0;
   const store = {
     sessionsByCanvas: { 'canvas-1': [{ id: 'session-1' }] },
-    sessions: { 'session-1': { historyReady: false, events: [], runs: {} } },
+    sessions: { 'session-1': { historyReady: false, events: [], runs: { 'run-1': { status: 'running' } } } },
+    async sync() { eventSyncs += 1; },
     handleEvent(event, opts) {
       if (opts.live) for (const listener of liveListeners) listener(event);
     },
   };
   const sockets = [];
+  let nextTimerId = 1;
+  const timers = new Map();
+  const setTimer = (callback, delay) => {
+    const id = nextTimerId++;
+    timers.set(id, { callback, delay });
+    return id;
+  };
+  const clearTimer = (id) => timers.delete(id);
   class Socket {
     static OPEN = 1;
-    readyState = 1;
+    readyState = 0;
     constructor() { sockets.push(this); }
     close() { this.readyState = 3; this.onclose?.(); }
+    open() { this.readyState = Socket.OPEN; this.onopen?.(); }
   }
   const { startAgentCanvasEvents } = load('../lib/agent/websocket.ts', {
     WebSocket: Socket,
+    setTimeout: setTimer,
+    clearTimeout: clearTimer,
     document: { addEventListener() {}, removeEventListener() {}, hidden: false },
   }, {
     './http': { agentWebSocketUrl: () => 'ws://local.test' },
@@ -247,9 +260,19 @@ async function main() {
       subscribeLiveAgentEvents: (fn) => { liveListeners.add(fn); return () => liveListeners.delete(fn); },
     },
     './patch-bus': { publishCanvasPatch: (patch) => patches.push(patch) },
-    './session-state': { activeRunId: () => null },
+    './session-state': {
+      activeRunId: (state) => Object.entries(state.runs).find(([, run]) => ['queued', 'running', 'waiting_approval', 'waiting_input', 'recovering'].includes(run.status))?.[0] ?? null,
+    },
   });
   const stop = startAgentCanvasEvents('canvas-1');
+  const flushTasks = () => new Promise((resolve) => setImmediate(resolve));
+  await flushTasks();
+  assert.equal(eventSyncs, 1, 'A running session is reconciled while the WebSocket is connecting');
+  assert.ok([...timers.values()].some((timer) => timer.delay === 1_000), 'Disconnected active sessions schedule recovery polling');
+  sockets[0].open();
+  await flushTasks();
+  assert.equal(eventSyncs, 2, 'Opening the WebSocket performs one catch-up sync');
+  assert.equal(timers.size, 0, 'A healthy WebSocket cancels the event polling timer');
   const event = {
     session_id: 'session-1', canvas_id: 'canvas-1', run_id: '1', seq: 1,
     type: 'canvas.patch', created_at: '2026-11-19T00:00:00Z',
@@ -260,6 +283,21 @@ async function main() {
   store.sessions['session-1'].historyReady = true;
   sockets[0].onmessage({ data: JSON.stringify({ ...event, seq: 2 }) });
   assert.equal(patches.length, 2, 'Loaded sessions deliver each patch once');
+  sockets[0].close();
+  const immediatePoll = [...timers].find(([, timer]) => timer.delay === 0);
+  assert.ok(immediatePoll, 'Closing the WebSocket immediately starts fallback polling');
+  timers.delete(immediatePoll[0]);
+  immediatePoll[1].callback();
+  await flushTasks();
+  assert.equal(eventSyncs, 3, 'The disconnected fallback syncs the active session');
+  const reconnectTimer = [...timers].find(([, timer]) => timer.delay === 1_000);
+  assert.ok(reconnectTimer, 'WebSocket reconnection remains scheduled');
+  timers.delete(reconnectTimer[0]);
+  reconnectTimer[1].callback();
+  sockets[1].open();
+  await flushTasks();
+  assert.equal(eventSyncs, 4, 'The reconnected WebSocket catches up once');
+  assert.equal(timers.size, 0, 'Reconnection stops fallback polling again');
   stop();
   console.log('Canvas persistence smoke passed: compact history, bounded append, undo/redo, remote fallback and WebSocket recovery');
 }

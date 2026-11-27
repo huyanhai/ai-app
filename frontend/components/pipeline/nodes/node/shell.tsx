@@ -24,10 +24,11 @@ import {
   TARGET_LEFT_ANCHOR,
   TARGET_HANDLE,
 } from "../../constants";
-import { NodeType, TAllNodes } from "../../types";
+import { NodeType, TAllNodes, type TNodeImageData } from "../../types";
 import { usePipelineStore } from "@/store/pipeline-store";
 import { useClickOutSide } from "@/hooks/use-click-outside";
 import Loading from "../loading";
+import NodeMediaHistory from "../../node-media-history";
 
 interface INodeShellProps {
   id: string;
@@ -238,6 +239,9 @@ const NodeShell = ({
       >
         {children}
         <AnimatePresence>{processing && <Loading />}</AnimatePresence>
+        {chromeVisible && (type === NodeType.ImageNode || type === NodeType.VideoNode) && nodeData && (
+          <NodeMediaHistory id={id} type={type} data={nodeData as TNodeImageData} />
+        )}
       </div>
     </div>
   );

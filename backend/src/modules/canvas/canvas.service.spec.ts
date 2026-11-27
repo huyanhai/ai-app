@@ -274,6 +274,29 @@ describe('CanvasService', () => {
     });
   });
 
+  it('loads complete node or canvas history without changing the default canvas-wide limit', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new CanvasService({ generationRecord: { findMany } } as any);
+
+    await service.generations('canvas-1');
+    await service.generations('canvas-1', 'node-1');
+    await service.generations('canvas-1', undefined, true);
+
+    expect(findMany).toHaveBeenNthCalledWith(1, {
+      where: { canvasId: 'canvas-1' },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+    expect(findMany).toHaveBeenNthCalledWith(2, {
+      where: { canvasId: 'canvas-1', nodeId: 'node-1' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(findMany).toHaveBeenNthCalledWith(3, {
+      where: { canvasId: 'canvas-1' },
+      orderBy: { createdAt: 'desc' },
+    });
+  });
+
   it('renames, duplicates, and removes a complete canvas project', async () => {
     const createdAt = new Date('2026-11-04T00:00:00Z');
     const state = {

@@ -47,7 +47,7 @@ export const useGenerate = (
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [optimizationError, setOptimizationError] = useState("");
   const legacyPrompt = nodeData && "text" in nodeData ? nodeData.text : "";
-  const initialPrompt = nodeData?.draftText || nodeData?.production?.prompt || legacyPrompt || "";
+  const initialPrompt = nodeData?.draftText ?? nodeData?.production?.prompt ?? legacyPrompt ?? "";
   const [isEmpty, setIsEmpty] = useState(!initialPrompt.trim());
   useEffect(() => {
     setIsEmpty(!initialPrompt.trim());
@@ -243,10 +243,10 @@ export const useGenerate = (
     const storyboardSceneReference = storyboard &&
       imageNodes.some((node) => node.data.production?.kind === "sceneReference");
 
-    let stageReferences: ReturnType<typeof readStageReference>[] = [];
+    let stageReferences: Awaited<ReturnType<typeof readStageReference>>[] = [];
     try {
       if (nodeType === NodeType.VideoNode) {
-        stageReferences = stageNodes.map((node, index) => readStageReference(node.id, index, node.data.title));
+        stageReferences = await Promise.all(stageNodes.map((node, index) => readStageReference(canvasId, node.id, index, node.data.title)));
       }
     } catch (error) {
       updateNodeData(nodeId, {
@@ -278,14 +278,7 @@ export const useGenerate = (
         return;
       }
     }
-    if (stageReferences.length) {
-      if (stageReferences.length > 1 || textNodes.length || imageNodes.length || subjectNodes.length || videoNodes.length || editorMessages?.length) {
-        updateNodeData(nodeId, {
-          status: ChunkStatus.FAILED,
-          error: "几何预演仅支持单个导演台连接，请使用独立视频节点",
-        });
-        return;
-      }
+    if (stageReferences.length === 1 && !textNodes.length && !imageNodes.length && !subjectNodes.length && !videoNodes.length && !promptMessages.length) {
       const reference = stageReferences[0];
       editorRef.current?.clear();
       updateNodeData(nodeId, {
@@ -293,7 +286,7 @@ export const useGenerate = (
         url: reference.video,
         status: ChunkStatus.SUCCESS,
         error: undefined,
-        config: { ...nodeData?.config, ratio: "16:9", duration: reference.duration ?? nodeData?.config?.duration },
+        config: { ...nodeData?.config, ratio: reference.ratio ?? "16:9", duration: reference.duration ?? nodeData?.config?.duration },
       });
       void canvasHistoryApi.recordGeneration(canvasId, {
         nodeId,
@@ -356,6 +349,9 @@ export const useGenerate = (
           if (url !== video.data.url) updateNodeData(video.id, { url });
           return { type: "video_url" as const, video_url: url };
         }));
+        videoReferenceMessages.push(...await Promise.all(stageReferences.map(async (reference) => ({
+          type: "video_url" as const, video_url: await canvasHistoryApi.ensureMp4(reference.video),
+        }))));
       } catch (error) {
         updateNodeData(nodeId, {
           status: ChunkStatus.FAILED,
@@ -465,11 +461,11 @@ export const useGenerate = (
       ...(storyboardSceneReference && !previzScope ? [{ type: "text" as const, text: "场景参考图只提供地点、空间布局、材质、光线与色彩，不继承其无人空景状态、机位、构图或生成提示词；当前分镜的角色、动作、机位和构图以当前提示词为准。" }] : []),
       ...(toolboxPrompt ? [{ type: "text" as const, text: toolboxPrompt }] : []),
     ];
-    const requestDuration = videoNodes.length && !nodeData?.config?.durationTouched
-      ? videoNodes[0].data.config?.duration ?? nodeData?.config?.duration
+    const requestDuration = (videoNodes.length || stageReferences.length) && !nodeData?.config?.durationTouched
+      ? stageReferences[0]?.duration ?? videoNodes[0]?.data.config?.duration ?? nodeData?.config?.duration
       : nodeData?.config?.duration;
-    const requestRatio = videoNodes.length && !nodeData?.config?.ratioTouched
-      ? videoNodes[0].data.config?.ratio ?? "16:9"
+    const requestRatio = (videoNodes.length || stageReferences.length) && !nodeData?.config?.ratioTouched
+      ? stageReferences[0]?.ratio ?? videoNodes[0]?.data.config?.ratio ?? "16:9"
       : nodeData?.config?.ratio;
     updateNodeData(nodeId, {
       status: ChunkStatus.PROCESSING,
@@ -481,7 +477,7 @@ export const useGenerate = (
           ...(nodeData.production.previzScope ? { reviewStatus: "pending" as const } : {}),
         },
       } : {}),
-      ...(videoNodes.length ? { config: { ...nodeData?.config, duration: requestDuration, ratio: requestRatio } } : {}),
+      ...(videoNodes.length || stageReferences.length ? { config: { ...nodeData?.config, duration: requestDuration, ratio: requestRatio } } : {}),
     });
     let generationRecorded = false;
     sseFetch({
@@ -531,7 +527,7 @@ export const useGenerate = (
       cb: (data) => {
         if (!isCurrentRequest()) return;
         if (data.type === "msg_chunk" && typeof data.content === "object" && "status" in data.content) {
-          const { url, status, lastFrameUrl, lastFrameError } = data.content as IMediaData;
+          const { url, urls, status, lastFrameUrl, lastFrameError } = data.content as IMediaData;
           updateNodeData(nodeId, { url, status });
           if (status === ChunkStatus.SUCCESS && url && !generationRecorded && nodeType) {
             if (nodeData?.production) {
@@ -544,13 +540,15 @@ export const useGenerate = (
               });
             }
             generationRecorded = true;
-            void canvasHistoryApi.recordGeneration(canvasId, {
-              nodeId,
-              nodeType,
-              title: nodeData?.title || nodeId,
-              model: nodeData?.config?.model,
-              url,
-            }).catch(() => undefined);
+            for (const resultUrl of new Set([url, ...(urls ?? [])].filter(Boolean))) {
+              void canvasHistoryApi.recordGeneration(canvasId, {
+                nodeId,
+                nodeType,
+                title: nodeData?.title || nodeId,
+                model: nodeData?.config?.model,
+                url: resultUrl,
+              }).catch(() => undefined);
+            }
           }
         }
         if (data.type === "msg_error") {

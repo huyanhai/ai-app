@@ -61,6 +61,7 @@ import { getNodeAlignment } from "@/components/pipeline/node-alignment";
 import { IconButton } from "@/components/ui/icon-button";
 import TextToolbar from "@/components/pipeline/text-toolbar";
 import MediaToolbar from "@/components/pipeline/media-toolbar";
+import { MediaHistoryProvider } from "./media-history-provider";
 import GeneratorCard, {
   GENERATOR_TYPES,
 } from "@/components/pipeline/nodes/node/generator-card";
@@ -1988,7 +1989,7 @@ const Flow = () => {
 const Page = () => {
   return (
     <ReactFlowProvider>
-      <Flow />
+      <MediaHistoryProvider><Flow /></MediaHistoryProvider>
     </ReactFlowProvider>
   );
 };

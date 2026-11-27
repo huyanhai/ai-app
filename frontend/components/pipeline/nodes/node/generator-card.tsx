@@ -177,7 +177,7 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
   const { setNodes, setEdges, getNode } = useReactFlow<TAllNodes>();
   const fileRef = useRef<HTMLInputElement>(null);
   const legacyPrompt = "text" in data ? data.text : "";
-  const initialPrompt = data.draftText || data.production?.prompt || legacyPrompt || "";
+  const initialPrompt = data.draftText ?? data.production?.prompt ?? legacyPrompt ?? "";
   const [pillsCollapsed, setPillsCollapsed] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState<TToolboxId | null>(null);
   const [editorText, setEditorText] = useState(initialPrompt);
@@ -599,7 +599,7 @@ const GeneratorCard = ({ node, active }: { node: TAllNodes; active: boolean }) =
 
       {/* 输入区：+ 参考按钮在左上，展开按钮在右上，编辑器整行位于下方（对齐即梦） */}
       <div className="relative">
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between mb-2">
           {!isFirstAndLastFrame && (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {type === NodeType.VideoNode && videoNodes.map((video, index) => {

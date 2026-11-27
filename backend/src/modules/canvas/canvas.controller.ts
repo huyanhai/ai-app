@@ -1,4 +1,4 @@
-import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseBoolPipe, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { CanvasService, CanvasSnapshot, GenerationInput } from './canvas.service';
 import { ImageStorageService } from './image-storage.service';
 
@@ -10,8 +10,8 @@ export class CanvasController {
   ) {}
 
   @Post('assets')
-  async uploadAsset(@Body() body: { dataUrl: string }) {
-    return { url: await this.images.upload(body.dataUrl) };
+  async uploadAsset(@Body() body: { dataUrl: string; frameRate?: number }) {
+    return { url: await this.images.upload(body.dataUrl, body.frameRate) };
   }
 
   @Get()
@@ -73,8 +73,12 @@ export class CanvasController {
   }
 
   @Get(':id/generations')
-  generations(@Param('id') id: string) {
-    return this.canvas.generations(id);
+  generations(
+    @Param('id') id: string,
+    @Query('nodeId') nodeId?: string,
+    @Query('all', new DefaultValuePipe(false), ParseBoolPipe) all = false,
+  ) {
+    return this.canvas.generations(id, nodeId, all);
   }
 
   @Post(':id/generations')

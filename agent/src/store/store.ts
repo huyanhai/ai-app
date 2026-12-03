@@ -43,6 +43,7 @@ function sessionOf(r: Row): Session {
     id: id(r.id),
     userId: id(r.user_id),
     canvasId: id(r.canvas_id),
+    stageNodeId: String(r.stage_node_id ?? ""),
     title: String(r.title),
     titleSource: String(r.title_source) as Session["titleSource"],
     mode: String(r.mode),
@@ -60,6 +61,7 @@ function runOf(r: Row): Run {
     sessionId: id(r.session_id),
     canvasId: id(r.canvas_id),
     userId: id(r.user_id),
+    stageNodeId: String(r.stage_node_id ?? ""),
     status: String(r.status),
     mode: String(r.mode),
     budgetCredits: num(r.budget_credits),
@@ -264,11 +266,12 @@ export class AgentStore {
   createSession(in_: NewSession): Session {
     const t = this.#now();
     const row = this.#get(
-      `INSERT INTO agent_sessions (id, user_id, canvas_id, title, title_source, mode, model_key, last_seq, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?) RETURNING *`,
+      `INSERT INTO agent_sessions (id, user_id, canvas_id, stage_node_id, title, title_source, mode, model_key, last_seq, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) RETURNING *`,
       this.#newId(),
       dec(in_.userId),
       in_.canvasId,
+      in_.stageNodeId ?? "",
       in_.title,
       in_.titleSource ?? "draft",
       in_.mode,
@@ -300,19 +303,21 @@ export class AgentStore {
   }
 
   /** 列出用户在某画布上的会话，最近更新的在前（同一时刻按 ID 倒序） */
-  listSessions(userId: string, canvasId: string): Session[] {
+  listSessions(userId: string, canvasId: string, stageNodeId = ""): Session[] {
     return this.#all(
-      "SELECT * FROM agent_sessions WHERE user_id = ? AND canvas_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC",
+      "SELECT * FROM agent_sessions WHERE user_id = ? AND canvas_id = ? AND stage_node_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC",
       dec(userId),
       canvasId,
+      stageNodeId,
     ).map(sessionOf);
   }
 
-  countSessions(userId: string, canvasId: string): number {
+  countSessions(userId: string, canvasId: string, stageNodeId = ""): number {
     const row = this.#get(
-      "SELECT COUNT(*) AS n FROM agent_sessions WHERE user_id = ? AND canvas_id = ? AND deleted_at IS NULL",
+      "SELECT COUNT(*) AS n FROM agent_sessions WHERE user_id = ? AND canvas_id = ? AND stage_node_id = ? AND deleted_at IS NULL",
       dec(userId),
       canvasId,
+      stageNodeId,
     );
     return num(row!.n);
   }
@@ -461,13 +466,21 @@ export class AgentStore {
   createRun(in_: NewRun): Run {
     const t = this.#now();
     try {
+      const session = this.#get(
+        "SELECT stage_node_id FROM agent_sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+        dec(in_.sessionId),
+        dec(in_.userId),
+      );
+      if (!session) throw new NotFoundError("会话");
+      const stageNodeId = in_.stageNodeId ?? String(session.stage_node_id ?? "");
       const row = this.#get(
-        `INSERT INTO agent_runs (id, session_id, canvas_id, user_id, status, mode, budget_credits, max_steps, prompt_version,
+        `INSERT INTO agent_runs (id, session_id, canvas_id, stage_node_id, user_id, status, mode, budget_credits, max_steps, prompt_version,
            tools_hash, build_sha, harness_key, lease_until, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         this.#newId(),
         dec(in_.sessionId),
         in_.canvasId,
+        stageNodeId,
         dec(in_.userId),
         in_.status,
         in_.mode,
@@ -543,10 +556,11 @@ export class AgentStore {
   }
 
   /** 某画布上占着位置的活跃运行，没有返回 undefined */
-  activeRun(canvasId: string, userId = "0"): Run | undefined {
+  activeRun(canvasId: string, userId = "0", stageNodeId = ""): Run | undefined {
     const row = this.#get(
-      "SELECT * FROM agent_runs WHERE canvas_id = ? AND (canvas_id <> '0' OR user_id = ?) AND status IN ('queued','running','waiting_approval','waiting_input')",
+      "SELECT * FROM agent_runs WHERE canvas_id = ? AND stage_node_id = ? AND (canvas_id <> '0' OR user_id = ?) AND status IN ('queued','running','waiting_approval','waiting_input')",
       canvasId,
+      stageNodeId,
       dec(userId),
     );
     return row ? runOf(row) : undefined;

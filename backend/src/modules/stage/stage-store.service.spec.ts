@@ -62,6 +62,25 @@ describe('StageStoreService', () => {
     }
   });
 
+  it('persists character and prop transform curves and validates their easing', async () => {
+    const characterKeyframes = {
+      position: [{ time: 0, value: [0, 0, 0], easing: [0.65, 0, 0.35, 1], actionId: 'walk' }, { time: 2, value: [2, 0, 0] }],
+      rotation: [{ time: 0, value: [0, 0, 0], easing: 'hold' }, { time: 2, value: [0, 1, 0] }],
+      scale: [{ time: 0, value: [1, 1, 1], easing: 'ease-out' }, { time: 2, value: [2, 2, 2] }],
+    };
+    const objects = ['character', 'prop'].map((type) => ({ ...camera, id: `${type}-1`, type, characterKeyframes }));
+    const input = { ...snapshot(), objects: [camera, ...objects] };
+    await service.save('canvas-1', 'stage-1', input, 0);
+    const reloaded = await new StageStoreService(prisma).load('canvas-1', 'stage-1');
+    expect(reloaded.snapshot?.objects.slice(1)).toEqual(objects);
+    for (const type of ['character', 'prop']) for (const property of ['position', 'rotation', 'scale']) {
+      for (const easing of ['unknown', null, [0, 1, 2], [-0.1, 0, 1, 1], [0, 0, 1, 1.1], [0, NaN, 1, 1]]) {
+        const invalid = { ...snapshot(), objects: [{ ...camera, type, characterKeyframes: { [property]: [{ time: 0, value: [0, 1, 4], easing }] } }] };
+        await expect(service.save('canvas-1', 'stage-1', invalid, 1)).rejects.toMatchObject({ status: 400 });
+      }
+    }
+  });
+
   it('bounds revision history and restores by creating a new revision', async () => {
     for (let revision = 0; revision < 32; revision += 1) {
       await service.save('canvas-1', 'stage-1', { ...snapshot(), duration: revision + 1 }, revision);

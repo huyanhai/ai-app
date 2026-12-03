@@ -262,18 +262,19 @@ test("平台说工具失败（is_error）：模型看到的是错误结果，宿
     [callTools({ id: "c1", name: "canvas_apply_ops" }), fauxAssistantMessage("我改一下")],
     {},
     async (e) => {
+      const originalError = `操作没有生效：${"字段校验失败；".repeat(40)}`;
       e.f.reply("POST /internal/platform/v1/tools/canvas_apply_ops", {
         json: {
           code: 0,
           data: {
-            content: "操作没有生效：第 2 项缺少 id",
+            content: originalError,
             is_error: true,
             terminate: false,
             tool_end: {
               id: "c1",
               name: "canvas_apply_ops",
               is_error: true,
-              summary: "操作没有生效",
+              summary: originalError.slice(0, 120),
             },
           },
         },
@@ -281,8 +282,9 @@ test("平台说工具失败（is_error）：模型看到的是错误结果，宿
       await e.ask();
       const result = e.m.seen[1].find((m) => m.role === "toolResult")! as { isError?: boolean };
       assert.equal(result.isError, true);
-      assert.match(textOf(result as never), /第 2 项缺少 id/);
+      assert.equal(textOf(result as never), originalError);
       assert.equal(e.h.ended[0].event.is_error, true);
+      assert.equal(e.h.ended[0].event.error_message, originalError);
     },
   ));
 

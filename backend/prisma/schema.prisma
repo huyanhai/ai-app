@@ -78,8 +78,21 @@ model GenerationRecord {
   @@index([canvasId, createdAt])
 }
 
+model GenerationWorkspace {
+  id        String          @id @default(cuid())
+  title     String
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  jobs      GenerationJob[]
+
+  @@index([updatedAt])
+}
+
 model GenerationJob {
   id           String   @id @default(cuid())
+  source       String   @default("legacy")
+  workspaceId  String?
+  workspace    GenerationWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   kind         String
   prompt       String
   modelId      String
@@ -93,6 +106,8 @@ model GenerationJob {
   updatedAt    DateTime @updatedAt
 
   @@index([createdAt])
+  @@index([source, createdAt])
+  @@index([workspaceId, createdAt])
 }
 
 model ProductionProject {

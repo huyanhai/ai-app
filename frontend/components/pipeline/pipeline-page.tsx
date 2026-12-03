@@ -35,15 +35,12 @@ import {
   Check,
   ChevronDown,
   CloudAlert,
-  FolderOpen,
   History,
   Home,
-  Images,
   LoaderCircle,
   Plus,
   Redo2,
   Search,
-  Settings,
   Sparkles,
   Undo2,
 } from "lucide-react";
@@ -1670,15 +1667,15 @@ const Flow = () => {
           <div
             role="menu"
             aria-label="应用导航"
-            className="absolute left-0 top-full mt-2 w-64 rounded-2xl border border-white/10 bg-[#1c1c1e] p-2 text-sm text-white/85 shadow-2xl shadow-black/50"
+            className="absolute left-0 top-full mt-2 w-52 rounded-xl border border-white/10 bg-[#1c1c1e] p-2 text-xs text-white/85 shadow-2xl shadow-black/50"
           >
             <Link
               role="menuitem"
               href="/home"
               onClick={() => setNavigationOpen(false)}
-              className="flex h-10 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-white/8 hover:text-white"
+              className="flex h-8 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-white/8 hover:text-white"
             >
-              <Home size={17} className="text-white/55" />
+              <Home size={14} className="text-white/55" />
               首页
             </Link>
             <button
@@ -1686,42 +1683,13 @@ const Flow = () => {
               type="button"
               disabled={creatingCanvas}
               onClick={() => void createCanvasFromMenu()}
-              className="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left transition-colors hover:bg-white/8 hover:text-white disabled:cursor-wait disabled:opacity-50"
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-white/8 hover:text-white disabled:cursor-wait disabled:opacity-50"
             >
-              <Plus size={17} className="text-white/55" />
+              <Plus size={14} className="text-white/55" />
               {creatingCanvas ? "正在新建…" : "新项目"}
             </button>
-            <div className="my-1.5 h-px bg-white/10" />
-            <Link
-              role="menuitem"
-              href="/home#canvases"
-              onClick={() => setNavigationOpen(false)}
-              className="flex h-10 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-white/8 hover:text-white"
-            >
-              <FolderOpen size={17} className="text-white/55" />
-              项目列表
-            </Link>
-            <Link
-              role="menuitem"
-              href="/assets"
-              onClick={() => setNavigationOpen(false)}
-              className="flex h-10 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-white/8 hover:text-white"
-            >
-              <Images size={17} className="text-white/55" />
-              资产库
-            </Link>
-            <div className="my-1.5 h-px bg-white/10" />
-            <Link
-              role="menuitem"
-              href="/settings/models"
-              onClick={() => setNavigationOpen(false)}
-              className="flex h-10 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-white/8 hover:text-white"
-            >
-              <Settings size={17} className="text-white/55" />
-              模型配置
-            </Link>
             {navigationError && (
-              <p role="alert" className="px-3 pb-1 pt-2 text-xs text-red-300">
+              <p role="alert" className="px-2 pb-1 pt-2 text-xs text-red-300">
                 {navigationError}
               </p>
             )}

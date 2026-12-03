@@ -13,7 +13,7 @@ const ICONS: Record<VerbIcon, LucideIcon> = { read: BookOpen, edit: PencilLine, 
 
 export function ActivityGroup({ item }: { item: Activity }) {
   const [manual, setManual] = useState<boolean | null>(null);
-  const open = manual ?? item.status === "running";
+  const open = manual ?? (item.status === "running" || item.errors > 0);
   const summary = activitySummary(item);
   const running = item.status === "running";
   const aborted = item.status === "aborted";
@@ -39,12 +39,17 @@ function ToolRow({ tool }: { tool: ToolCall }) {
         {hasScriptDetails && <ChevronRight className={cn("size-3 shrink-0 transition-transform", detailsOpen && "rotate-90")} />}
         <Icon className={cn("size-3.5 shrink-0", tool.status === "running" && "animate-spin", tool.status === "error" && "text-amber-500")} />
         <span className="shrink-0 font-medium text-zinc-200">{tool.label || tool.name}</span>
-        {tool.summary && <span className="truncate">{tool.summary}</span>}
+        {tool.summary && tool.status !== "error" && <span className="truncate">{tool.summary}</span>}
         {tool.status === "error" && <span className="ml-auto shrink-0 text-amber-500">失败</span>}
         {tool.status === "aborted" && <span className="ml-auto shrink-0">已中止</span>}
       </button>
       {canLocate && <button type="button" aria-label="定位相关节点" onClick={() => focusAgentNodes(tool.nodeIds)} className="shrink-0 rounded p-0.5 opacity-0 outline-none hover:text-white focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500/40 group-hover:opacity-100"><LocateFixed className="size-3.5" /></button>}
     </div>
+    {tool.status === "error" && (tool.errorMessage || tool.summary) && (
+      <p className="ml-5 mr-1 mb-1 whitespace-pre-wrap break-words text-xs leading-5 text-amber-600">
+        {tool.errorMessage || tool.summary}
+      </p>
+    )}
     {hasScriptDetails && detailsOpen && <div className="ml-5 mr-1 my-1 overflow-hidden rounded-lg border border-white/10 bg-black/25 text-zinc-300">
       {tool.scriptCode !== undefined && <section>
         <div className="border-b border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-500">JavaScript</div>

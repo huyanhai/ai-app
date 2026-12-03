@@ -65,7 +65,11 @@ export class AgentEventsGateway {
     if (!this.wss) return;
     const key = idKey();
     for (const event of events) {
-      const canvasId = event.canvas_id === '0' ? '' : encodeAgentId(event.canvas_id, key);
+      const canvasId = event.canvas_id === '0'
+        ? ''
+        : /^[1-9][0-9]{0,19}$/.test(event.canvas_id)
+          ? encodeAgentId(event.canvas_id, key)
+          : event.canvas_id;
       const message = JSON.stringify({
         session_id: encodeAgentId(event.session_id, key),
         canvas_id: canvasId,

@@ -1,6 +1,6 @@
 import { sseFetch } from "@/lib/sse";
 import type { StreamEvent } from "backend/src/common/utils/ai-stream-utils";
-import type { GenerationInput, GenerationJob } from "./types";
+import type { GenerationInput, GenerationJob, GenerationWorkspaceSummary } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE;
 
@@ -17,7 +17,14 @@ const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
 export const createGeneration = (input: GenerationInput) => request<GenerationJob>("/generations", {
   method: "POST",
   body: JSON.stringify(input),
+}).then((job) => {
+  window.dispatchEvent(new Event("generation-workspaces-changed"));
+  return job;
 });
+
+export const listGenerations = (workspaceId: string) => request<GenerationJob[]>(`/generations?workspace=${encodeURIComponent(workspaceId)}`);
+
+export const listGenerationWorkspaces = () => request<GenerationWorkspaceSummary[]>("/generations/workspaces");
 
 export const getGeneration = (id: string) => request<GenerationJob>(`/generations/${id}`);
 

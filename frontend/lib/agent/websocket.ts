@@ -26,8 +26,11 @@ export function isAgentCanvasConnected(canvasId: string): boolean {
 
 function loadedSessionIds(canvasId: string): string[] {
   const store = useAgentStore.getState();
-  return (store.sessionsByCanvas[canvasId] ?? [])
-    .map((session) => session.id)
+  const scoped = Object.values(store.sessionsByScope)
+    .flat()
+    .filter((session) => session.canvas_id === canvasId);
+  const sessions = [...(store.sessionsByCanvas[canvasId] ?? []), ...scoped];
+  return [...new Set(sessions.map((session) => session.id))]
     .filter((sessionId) => {
       const state = store.sessions[sessionId];
       return Boolean(
@@ -44,7 +47,11 @@ function syncSessions(canvasId: string) {
 
 function activeSignature(canvasId: string): string {
   const store = useAgentStore.getState();
-  return (store.sessionsByCanvas[canvasId] ?? [])
+  const scoped = Object.values(store.sessionsByScope)
+    .flat()
+    .filter((session) => session.canvas_id === canvasId);
+  const sessions = [...(store.sessionsByCanvas[canvasId] ?? []), ...scoped];
+  return [...new Map(sessions.map((session) => [session.id, session])).values()]
     .map((session) => {
       const state = store.sessions[session.id];
       const runId = state ? activeRunId(state) : null;

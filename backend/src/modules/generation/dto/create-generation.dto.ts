@@ -1,6 +1,12 @@
-import { IsIn, IsNotEmpty, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsNotEmpty, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class CreateGenerationDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  workspaceId?: string;
+
   @IsIn(['image', 'video', 'music', 'audio'])
   kind: 'image' | 'video' | 'music' | 'audio';
 

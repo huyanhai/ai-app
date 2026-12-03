@@ -1,13 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Box, Clock3, Copy, Layers3, MoreHorizontal, Pencil, Plus, Settings, Trash2, Video } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Box, Clock3, Copy, Frame, Layers3, MoreHorizontal, Pencil, Plus, Settings, Sparkles, Trash2, Video } from "lucide-react";
 import { canvasHistoryApi, CanvasSummary } from "@/lib/canvas-history";
 import { useClickOutSide } from "@/hooks/use-click-outside";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import GenerationComposer from "@/components/generation/generation-composer";
+import GenerationWorkspace from "@/components/generation/generation-workspace";
+import GenerationComposer, { type GenerationComposerHandle } from "@/components/generation/generation-composer";
+import GenerationLanding from "@/components/generation/generation-landing";
+import { listGenerationWorkspaces } from "@/components/generation/api";
+import type { GenerationJob, GenerationWorkspaceSummary } from "@/components/generation/types";
 import HomeSidebar, { CanvasPreview } from "@/components/home-sidebar";
 
 const formatTime = (value: string) => new Intl.DateTimeFormat("zh-CN", {
@@ -52,8 +56,15 @@ const CanvasCard = ({ canvas, onRename, onDuplicate, onDelete }: {
 
 type CanvasDialog = { type: "rename" | "delete"; canvas: CanvasSummary };
 
-export default function Home() {
+function HomeContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const workspaceId = searchParams.get("workspace") || undefined;
+  const composer = useRef<GenerationComposerHandle>(null);
+  const workspaceRequests = useRef(0);
+  const [workspaces, setWorkspaces] = useState<GenerationWorkspaceSummary[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState("");
   const [canvases, setCanvases] = useState<CanvasSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -61,7 +72,8 @@ export default function Home() {
   const [dialog, setDialog] = useState<CanvasDialog | null>(null);
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<"generate" | "canvas">("canvas");
+  const [landingTab, setActiveTab] = useState<"generate" | "canvas">("generate");
+  const activeTab = workspaceId ? "generate" : landingTab;
 
   const loadCanvases = useCallback(() => {
     canvasHistoryApi.list()
@@ -71,6 +83,40 @@ export default function Home() {
   }, []);
 
   useEffect(loadCanvases, [loadCanvases]);
+
+  const loadWorkspaces = useCallback(() => {
+    const request = ++workspaceRequests.current;
+    listGenerationWorkspaces().then((items) => {
+      if (request !== workspaceRequests.current) return;
+      setWorkspaces(items);
+      setWorkspaceError("");
+    }).catch(() => {
+      if (request === workspaceRequests.current) setWorkspaceError("对话列表加载失败，请稍后重试");
+    }).finally(() => {
+      if (request === workspaceRequests.current) setWorkspacesLoading(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    loadWorkspaces();
+    window.addEventListener("generation-workspaces-changed", loadWorkspaces);
+    window.addEventListener("focus", loadWorkspaces);
+    return () => {
+      workspaceRequests.current += 1;
+      window.removeEventListener("generation-workspaces-changed", loadWorkspaces);
+      window.removeEventListener("focus", loadWorkspaces);
+    };
+  }, [loadWorkspaces]);
+
+  const enterWorkspace = (job: GenerationJob) => {
+    if (!job.workspaceId) throw new Error("会话创建失败，请刷新后重试");
+    router.push(`/home?workspace=${encodeURIComponent(job.workspaceId)}`, { scroll: false });
+  };
+
+  const tabs = <div role="group" aria-label="创作工作区" className="mx-auto flex w-fit gap-1 rounded-full bg-white/10 p-1">
+    <button type="button" aria-pressed={activeTab === "generate"} onClick={() => setActiveTab("generate")} className={`flex h-10 min-w-28 cursor-pointer items-center justify-center gap-2 rounded-full px-6 text-sm transition-colors ${activeTab === "generate" ? "bg-[linear-gradient(110deg,#fff1e9,#e4faff_65%,#fff)] font-medium text-neutral-900 shadow" : "text-white/60 hover:text-white"}`}><Sparkles size={17} />通用</button>
+    <button type="button" aria-pressed={activeTab === "canvas"} onClick={() => setActiveTab("canvas")} className={`flex h-10 min-w-28 cursor-pointer items-center justify-center gap-2 rounded-full px-6 text-sm transition-colors ${activeTab === "canvas" ? "bg-white font-medium text-neutral-900 shadow" : "text-white/60 hover:text-white"}`}><Frame size={17} />画布</button>
+  </div>;
 
   const createCanvas = async () => {
     if (creating) return;
@@ -130,25 +176,24 @@ export default function Home() {
 
   return (
     <main className="flex h-full min-h-0 bg-[#111111] text-white">
-      <HomeSidebar active="create" canvases={canvases} loading={loading} />
+      <HomeSidebar active="create" canvases={canvases} loading={loading} workspaces={workspaces} workspaceId={workspaceId} workspacesLoading={workspacesLoading} onCreate={() => setActiveTab("generate")} />
 
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center justify-end px-5 lg:px-8">
-          <span className="flex items-center gap-2 text-xs text-white/40"><Clock3 size={14} />最近编辑</span>
-          <Link href="/settings/models" className="ml-4 flex size-9 items-center justify-center rounded-xl text-white/45 hover:bg-white/5 hover:text-white"><Settings size={17} /></Link>
+        <header className="flex h-16 shrink-0 items-center gap-3 px-5 lg:px-8">
+          {workspaceId && activeTab === "generate" ? <><span className="truncate text-sm text-white/60">{workspaces.find((workspace) => workspace.id === workspaceId)?.title || "创作对话"}</span><Link href="/home" className="ml-auto flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-white/55 hover:bg-white/5 hover:text-white"><Plus size={15} />新建对话</Link></> : <span className="ml-auto text-xs text-white/35">我的创作空间</span>}
+          {activeTab === "canvas" && <span className="flex items-center gap-2 text-xs text-white/40"><Clock3 size={14} />最近编辑</span>}
+          <Link href="/settings/models" aria-label="模型配置" className="flex size-9 shrink-0 items-center justify-center rounded-xl text-white/45 hover:bg-white/5 hover:text-white"><Settings size={17} /></Link>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        {workspaceError && <div role="alert" className="mx-5 mb-3 flex items-center justify-between rounded-lg bg-red-400/5 px-3 py-2 text-xs text-red-200/70"><span>{workspaceError}</span><button type="button" onClick={loadWorkspaces} className="cursor-pointer px-2 py-1 hover:text-white">重试</button></div>}
+        {activeTab === "generate" && (workspaceId ? <GenerationWorkspace key={workspaceId} workspaceId={workspaceId} /> : <GenerationLanding tabs={tabs} onPrompt={(prompt) => composer.current?.setPrompt(prompt)} onCanvas={() => setActiveTab("canvas")}><GenerationComposer ref={composer} onCreated={enterWorkspace} /></GenerationLanding>)}
+        {activeTab === "canvas" && <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1500px] px-5 pb-12 pt-5 lg:px-10 lg:pt-8">
             <div className="text-center">
               <h1 className="text-2xl font-medium tracking-wide lg:text-[28px]">你好，今天想要创作什么？</h1>
-              <div className="mx-auto mt-6 flex w-fit rounded-full bg-black/25 p-1">
-                <button type="button" aria-pressed={activeTab === "generate"} onClick={() => setActiveTab("generate")} className={`h-9 w-28 cursor-pointer rounded-full text-sm ${activeTab === "generate" ? "bg-white font-medium text-neutral-900 shadow" : "text-white/45 hover:text-white"}`}>生成</button>
-                <button type="button" aria-pressed={activeTab === "canvas"} onClick={() => setActiveTab("canvas")} className={`h-9 w-28 cursor-pointer rounded-full text-sm ${activeTab === "canvas" ? "bg-white font-medium text-neutral-900 shadow" : "text-white/45 hover:text-white"}`}>画布</button>
-              </div>
+              <div className="mt-6">{tabs}</div>
             </div>
 
-            {activeTab === "generate" ? <GenerationComposer onCreated={(job) => router.push(`/generation/${job.id}`)} className="mx-auto mt-10 w-full max-w-6xl" /> : <>
             <div id="canvases" className="mt-9 scroll-mt-6 flex items-end justify-between">
               <div><h2 className="text-sm font-medium text-white/85">最近画布</h2><p className="mt-1 text-xs text-white/30">点击卡片继续上次创作</p></div>
               <span className="text-xs text-white/30">全部 {canvases.length}</span>
@@ -180,9 +225,8 @@ export default function Home() {
                 </div>
               ))}
             </div>
-            </>}
           </div>
-        </div>
+        </div>}
       </section>
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !pendingId) setDialog(null); }}>
         <DialogContent showCloseButton={false} className="border-white/10 bg-[#202020] text-white">
@@ -202,4 +246,8 @@ export default function Home() {
       </Dialog>
     </main>
   );
+}
+
+export default function Home() {
+  return <Suspense fallback={<main className="h-full bg-[#111111]" />}><HomeContent /></Suspense>;
 }

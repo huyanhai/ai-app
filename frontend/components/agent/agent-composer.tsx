@@ -46,6 +46,7 @@ function AgentModelMenu({
       side="top"
       align="end"
       disabled={busy}
+      anchorClassName="min-w-0 shrink"
       className="w-[min(280px,calc(100vw-24px))] p-1.5"
       trigger={
         <span
@@ -114,6 +115,7 @@ export function AgentComposer({
   placeholder,
   contextRefs,
   onRemoveContextRef,
+  compact = false,
 }: {
   text: string;
   onTextChange: (text: string) => void;
@@ -136,6 +138,7 @@ export function AgentComposer({
   placeholder?: string;
   contextRefs?: readonly ContextRef[];
   onRemoveContextRef?: (id: string) => void;
+  compact?: boolean;
 }) {
   const canAttach = features?.attachments ?? true;
   const canMention = features?.mentions ?? true;
@@ -156,45 +159,50 @@ export function AgentComposer({
   const addAttachments = (files: ArrayLike<File> | null | undefined, kind: "image" | "document") => handle.current?.addAttachments(files, kind);
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <ContextChips refs={contextRefs} onRemove={onRemoveContextRef} />
-      <AgentEditor
-        handleRef={editorRef}
-        nodes={canMention ? nodes : []}
-        selection={canMention ? selection : []}
-        refNodes={refNodes}
-        placeholder={
-          busy
-            ? "补充要求，Agent 会在下一步看到"
-            : (placeholder ??
-              "输入想法、剧本或上传参考，支持“/”插入技能，@ 引用节点")
-        }
-        onChange={onTextChange}
-        onSubmit={sendMessage}
-        onImages={canAttach ? (files) => addAttachments(files, "image") : undefined}
-        attachments={canAttach ? attachments : undefined}
-        mentions={canMention}
-        skills={canSkill}
-      />
-      <div className="mt-3 flex min-w-0 flex-nowrap items-center gap-1 text-white/75">
+    <div className={compact ? "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2" : "flex flex-col gap-1.5"}>
+      <div className={compact ? "hidden" : "contents"}><ContextChips refs={contextRefs} onRemove={onRemoveContextRef} /></div>
+      <div className={cn("min-w-0", compact && "col-start-2 row-start-1")}>
+        <AgentEditor
+          handleRef={editorRef}
+          nodes={canMention ? nodes : []}
+          selection={canMention ? selection : []}
+          refNodes={refNodes}
+          placeholder={
+            busy
+              ? "补充要求，Agent 会在下一步看到"
+              : (placeholder ??
+                "输入想法、剧本或上传参考，支持“/”插入技能，@ 引用节点")
+          }
+          onChange={onTextChange}
+          onSubmit={sendMessage}
+          onImages={canAttach ? (files) => addAttachments(files, "image") : undefined}
+          attachments={canAttach ? attachments : undefined}
+          mentions={canMention}
+          skills={canSkill}
+          compact={compact}
+        />
+      </div>
+      <div className={compact ? "contents" : "mt-3 flex min-w-0 flex-nowrap items-center gap-1 text-white/75"}>
         {canAttach && (
-          <>
+          <div className={cn("flex items-center", compact && "col-start-1 row-start-1")}>
             <AttachPopover onAdd={addAttachments} vision={vision} />
             <span
               aria-hidden
-              className="mx-1 h-3.5 w-px shrink-0 bg-white/10"
+              className={cn("mx-1 h-3.5 w-px shrink-0 bg-white/10", compact && "hidden")}
             />
-          </>
+          </div>
         )}
-        {canPickModel && (
-          <ModelPopover onPick={(chip) => handle.current?.insertChip(chip)} />
-        )}
-        {canSkill && (
-          <SkillPopover onPick={(chip) => handle.current?.insertChip(chip)} />
-        )}
-        <span className="min-w-1 flex-1" />
-        <AgentModelMenu models={models} modelKey={modelKey} busy={busy} />
-        <ContextRing tokens={context.tokens} window={context.window} />
+        <div className={compact ? "hidden" : "contents"}>
+          {canPickModel && (
+            <ModelPopover onPick={(chip) => handle.current?.insertChip(chip)} />
+          )}
+          {canSkill && (
+            <SkillPopover onPick={(chip) => handle.current?.insertChip(chip)} />
+          )}
+          <span className="min-w-1 flex-1" />
+          <AgentModelMenu models={models} modelKey={modelKey} busy={busy} />
+          <ContextRing tokens={context.tokens} window={context.window} />
+        </div>
         <motion.button
           type="button"
           aria-label={sendLabel}
@@ -204,6 +212,7 @@ export function AgentComposer({
           onClick={stopMode ? onStop : retryMode ? onRetry : sendMessage}
           className={cn(
             "ml-0.5 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/40",
+            compact && "col-start-3 row-start-1",
             ready || stopMode
               ? "bg-white/85 text-[#171717] hover:bg-white"
               : "cursor-not-allowed bg-white/15 text-white/45",

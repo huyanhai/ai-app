@@ -55,6 +55,8 @@ export interface AgentSessionDto {
   id: string;
   /** 所属画布 ID */
   canvas_id: string;
+  /** 导演台节点作用域；空值表示主画布 Agent 会话 */
+  stage_node_id?: string | null;
   /** 标题 */
   title: string;
   /** 任务模式 */
@@ -646,6 +648,8 @@ export interface CreateAgentSessionReq {
   mode?: AgentMode;
   /** Agent 模型 key，不传取第一个可用的 */
   model_key?: string;
+  /** 导演台节点作用域；不传表示主画布 Agent 会话 */
+  stage_node_id?: string;
 }
 
 /** 随用户消息发出的图片附件（请求里只带素材 id） */

@@ -6,7 +6,7 @@ import { stageApi } from "@/lib/stage-api";
 import { StageModal } from "./controls";
 import { getMotionFileDuration } from "./motion";
 import type { StageAsset } from "./types";
-import motionCatalog from "./motion-catalog.json";
+import motionCatalog from "../../../backend/src/modules/stage/motion-catalog.json";
 
 export type ActionPreset = {
   id: string;

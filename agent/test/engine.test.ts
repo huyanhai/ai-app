@@ -73,6 +73,25 @@ test("一轮对话：发起 → 模型回答 → 成功；事件、用量、会�
     assert.match(JSON.stringify(msgs.find((m) => m.role === "user")), /拆分镜[\s\S]*画布目录/);
   }));
 
+test("导演台目标通过运行上下文传递，用户消息保留原文", () =>
+  withEngine({ turns: [{ text: "已调整" }] }, async (e) => {
+    const session = e.store.createSession({
+      userId: "1", canvasId: "7", stageNodeId: "stage-1", title: "导演台", mode: "all", modelKey: "claude",
+    });
+    const message = "让角色向前走";
+    const run = await e.engine.startRun({ userId: "1", sessionId: session.id, message, modelKey: "claude" });
+    await e.engine.idle();
+    const prepared = e.go.seen.find((request) => request.path.endsWith("/runs/prepare"))!;
+    const context = decodeRunContext(String(prepared.headers["x-agent-context"]));
+    assert.equal(context.stage_node_id, "stage-1");
+    assert.equal(context.run_id, run.id);
+    assert.equal(prepared.body.message, message);
+    assert.equal(decodeRunContext(String(e.go.modelRequests[0].headers["x-agent-context"])).stage_node_id, "stage-1");
+    const events = e.store.listEvents(session.id, 0, 100);
+    assert.equal((events.find((event) => event.type === "message.user")!.payload as { text: string }).text, message);
+    assert.equal(e.run(run.id).status, "succeeded");
+  }));
+
 test("文字增量只推送不落库（seq 为 0）；完整内容在 message.done 里", () =>
   withEngine(
     {
@@ -211,22 +230,24 @@ test("模型出错（上游 502）：运行失败，错误信息给用户看，�
   withEngine(
     {
       turns: [
-        { error: { status: 502, message: "上游调用失败，请稍后重试", type: "upstream_error" } },
+        { error: { status: 502, message: `上游调用失败：${"原始错误细节；".repeat(30)}`, type: "upstream_error" } },
       ],
     },
     async (e) => {
+      const originalError = `上游调用失败：${"原始错误细节；".repeat(30)}`;
       const r = await e.start();
       await e.engine.idle();
       const run = e.run(r.id);
       assert.equal(run.status, "failed");
       assert.equal(run.errorCode, "agent_error");
-      assert.match(run.errorMessage, /上游调用失败/);
+      assert.ok(run.errorMessage.includes(originalError));
+      assert.ok(run.errorMessage.length > 200, "run-level errors are not truncated");
       const last = e.persisted("run.status").at(-1)!;
       assert.deepEqual(
         [last.status, last.title, last.hint],
         ["failed", "运行失败", "可以换个说法重试"],
       );
-      assert.match(last.error, /上游调用失败/);
+      assert.equal(last.error, run.errorMessage);
       assert.equal(e.go.modelRequests.length, 1, "Go 负责重试，这里不再重试");
     },
   ));
@@ -408,6 +429,117 @@ test("取消时等待中的审批一并失效", () =>
     await e.engine.cancel("1", r.id);
     assert.equal(e.store.listApprovals(r.id)[0].status, "expired");
     assert.equal(e.run(r.id).status, "canceled");
+  }));
+
+test("导演台接管：停止接口和停止事件都等待平台保存收尾，旧运行可安全重试停止", () =>
+  withEngine({ turns: [{ text: "正在调整", hang: true }] }, async (e) => {
+    const session = e.store.createSession({
+      userId: "1", canvasId: "7", stageNodeId: "stage-1", title: "导演台", mode: "all", modelKey: "claude",
+    });
+    const run = await e.start({ sessionId: session.id });
+    assert.equal(e.engine.canUseStageTools("1", run.id), true);
+    assert.equal(e.engine.canUseStageTools("2", run.id), false);
+    assert.equal(e.engine.canUseStageTools("1", "999999999999999999"), false);
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const draining = new Promise<void>((done) => { reached = done; });
+    const endRun = e.platform.endRun;
+    e.platform.endRun = async (...args) => {
+      reached();
+      await gate;
+      return endRun(...args);
+    };
+    try {
+      let stopped = false;
+      const stopping = e.engine.cancel("1", run.id).then((result) => { stopped = true; return result; });
+      await draining;
+      assert.equal(e.run(run.id).status, "canceled");
+      assert.equal(e.engine.canUseStageTools("1", run.id), false);
+      assert.equal(stopped, false);
+      assert.equal(e.store.listRunEvents(run.id).some((event) => event.type === "run.status" && (event.payload as any).status === "canceled"), false);
+      release();
+      assert.equal((await stopping).status, "canceled");
+      await e.engine.idle();
+      assert.equal((await e.engine.cancel("1", run.id)).status, "canceled");
+      assert.equal(e.store.listRunEvents(run.id).filter((event) => event.type === "run.status" && (event.payload as any).status === "canceled").length, 1);
+    } finally {
+      release();
+    }
+  }));
+
+test("导演台正常结束：平台收尾完成才落终态，接管不覆盖自然完成的状态", () =>
+  withEngine({ turns: [{ text: "已完成" }] }, async (e) => {
+    const session = e.store.createSession({
+      userId: "1", canvasId: "7", stageNodeId: "stage-1", title: "导演台", mode: "all", modelKey: "claude",
+    });
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const draining = new Promise<void>((done) => { reached = done; });
+    const endRun = e.platform.endRun;
+    e.platform.endRun = async (...args) => {
+      reached();
+      await gate;
+      return endRun(...args);
+    };
+    try {
+      const run = await e.start({ sessionId: session.id });
+      await draining;
+      assert.equal(e.run(run.id).status, "running");
+      assert.equal(e.engine.canUseStageTools("1", run.id), false);
+      release();
+      await e.engine.idle();
+      assert.equal(e.run(run.id).status, "succeeded");
+      assert.equal((await e.engine.cancel("1", run.id)).status, "succeeded");
+      assert.equal(e.engine.canUseStageTools("1", run.id), false);
+    } finally {
+      release();
+    }
+  }));
+
+test("导演台停止收尾失败后可以重试，确认收尾成功才发一次停止事件", () =>
+  withEngine({ turns: [{ text: "正在调整", hang: true }] }, async (e) => {
+    const session = e.store.createSession({
+      userId: "1", canvasId: "7", stageNodeId: "stage-1", title: "导演台", mode: "all", modelKey: "claude",
+    });
+    const run = await e.start({ sessionId: session.id });
+    const endRun = e.platform.endRun;
+    let fail = true;
+    e.platform.endRun = async (...args) => {
+      if (fail) throw new Error("drain unavailable");
+      return endRun(...args);
+    };
+    await assert.rejects(e.engine.cancel("1", run.id), /drain unavailable/);
+    assert.equal(e.run(run.id).status, "canceled");
+    const stoppedEvents = () => e.store.listRunEvents(run.id).filter((event) =>
+      event.type === "run.status" && (event.payload as any).status === "canceled",
+    );
+    assert.equal(stoppedEvents().length, 0);
+    fail = false;
+    assert.equal((await e.engine.cancel("1", run.id)).status, "canceled");
+    assert.equal((await e.engine.cancel("1", run.id)).status, "canceled");
+    assert.equal(stoppedEvents().length, 1);
+  }));
+
+test("导演台暂停后同一运行继续：暂停期间拒绝工具，重新运行后恢复", () =>
+  withEngine({ turns: [
+    { tools: [{ id: "c1", name: "canvas_get_state" }] },
+    { tools: [{ id: "c2", name: "canvas_get_state" }] },
+    { text: "继续调整", hang: true },
+  ] }, async (e) => {
+    const session = e.store.createSession({
+      userId: "1", canvasId: "7", stageNodeId: "stage-1", title: "导演台", mode: "all", modelKey: "claude",
+    });
+    const run = await e.start({ sessionId: session.id, maxSteps: 1 });
+    await e.engine.idle();
+    assert.equal(e.run(run.id).status, "step_limit");
+    assert.equal(e.engine.canUseStageTools("1", run.id), false);
+    await e.engine.resume("1", run.id);
+    assert.equal(e.engine.canUseStageTools("1", run.id), true);
+    await e.engine.cancel("1", run.id);
+    await e.engine.idle();
+    assert.equal(e.engine.canUseStageTools("1", run.id), false);
   }));
 
 test("插话：运行中补充要求，记 message.user（steer），下一次模型请求里能看到；不在运行中不能插话", () =>

@@ -27,6 +27,7 @@ const CREATE_SESSION: FieldSpec[] = [
   { key: "title", label: "标题", kind: "string", max: 40 },
   { key: "mode", label: "任务模式", kind: "string", oneof: MODES },
   { key: "model_key", label: "模型", kind: "string", max: 128 },
+  { key: "stage_node_id", label: "导演台节点", kind: "string", max: 128 },
 ];
 const RENAME: FieldSpec[] = [
   { key: "title", label: "标题", kind: "string", required: true, max: 40 },
@@ -235,9 +236,11 @@ export function createApiApp(o: ApiOptions): FastifyInstance {
         ),
       ),
     );
-    app.get("/canvas/:id/agent/sessions", async (req: Req, reply) =>
-      ok(reply, await service.listSessions(user(req), canvas(req))),
-    );
+    app.get("/canvas/:id/agent/sessions", async (req: Req, reply) => {
+      const stageNodeId = new URL(req.url, "http://x").searchParams.get("stage_node_id") ?? "";
+      if (stageNodeId.length > 128) throw new ValidationError("导演台节点长度不能超过128个字符");
+      return ok(reply, await service.listSessions(user(req), canvas(req), stageNodeId));
+    });
     app.post("/canvas/:id/agent/sessions", async (req: Req, reply) => {
       const canvasId = canvas(req);
       return ok(

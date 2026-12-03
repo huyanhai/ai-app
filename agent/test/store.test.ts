@@ -488,6 +488,24 @@ test(
 );
 
 test(
+  "导演台作用域：会话列表与活跃运行按节点隔离",
+  withStore((s) => {
+    const main = newSession(s);
+    const stageA = newSession(s, { stageNodeId: "stage-a" });
+    const stageB = newSession(s, { stageNodeId: "stage-b" });
+    assert.deepEqual(s.listSessions("1", "7").map((x) => x.id), [main.id]);
+    assert.deepEqual(s.listSessions("1", "7", "stage-a").map((x) => x.id), [stageA.id]);
+    assert.deepEqual(s.listSessions("1", "7", "stage-b").map((x) => x.id), [stageB.id]);
+    const a = newRun(s, stageA.id, { stageNodeId: "stage-a" });
+    const b = newRun(s, stageB.id, { stageNodeId: "stage-b" });
+    assert.equal(s.activeRun("7", "1", "stage-a")?.id, a.id);
+    assert.equal(s.activeRun("7", "1", "stage-b")?.id, b.id);
+    assert.equal(s.activeRun("7", "1")?.id, undefined);
+    assert.throws(() => newRun(s, stageA.id, { stageNodeId: "stage-a" }), DuplicateError);
+  }),
+);
+
+test(
   "运行：updateRunIf 是 CAS，状态不在 from 里返回 StateConflict；成功返回更新后的整行",
   withStore((s, c) => {
     const a = newSession(s);

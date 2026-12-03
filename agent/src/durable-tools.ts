@@ -382,6 +382,13 @@ export async function trackedCall(
     result = text(msg, true);
     end = endEvent(call, true, clip(msg, MAX_SUMMARY));
   }
+  if (result.isError && typeof end.error_message !== 'string') {
+    const errorMessage = result.output
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
+    if (errorMessage) end = { ...end, error_message: errorMessage };
+  }
   await host.end(run, call, {
     ...end,
     id: call.id,

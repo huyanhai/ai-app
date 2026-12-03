@@ -136,12 +136,14 @@ export function MessageList({
   nodes,
   refNodes,
   onScrolled,
+  active = true,
 }: {
   ctl: AgentController;
   showThinking: boolean;
   nodes: NodeOption[];
   refNodes: RefNode[];
   onScrolled: (scrolled: boolean) => void;
+  active?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -202,7 +204,7 @@ export function MessageList({
     previousLastUserKey.current = lastUserKey;
   });
   const canLoadOlder =
-    ctl.hasMoreOlder && !ctl.loadingOlder && !ctl.olderFailed;
+    active && ctl.hasMoreOlder && !ctl.loadingOlder && !ctl.olderFailed;
   useEffect(() => {
     const element = scroller.current;
     if (element && canLoadOlder && element.scrollTop < LOAD_MORE_PX)
@@ -227,7 +229,7 @@ export function MessageList({
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 select-text flex-col">
       <div
         ref={scroller}
         className="agent-scroll min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
@@ -571,7 +573,7 @@ function StatusCard({
       }
     >
       <p className="font-medium">{text.title}</p>
-      <p className="text-zinc-500">{item.error || text.hint}</p>
+      <p className="whitespace-pre-wrap break-words text-zinc-500">{item.error || text.hint}</p>
     </Card>
   );
 }

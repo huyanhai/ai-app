@@ -73,7 +73,7 @@ export const TextParams = ({
         <NumberInput
           value={params.contextWindow}
           min={1}
-          max={10_000}
+          max={10_000_000}
           suffix="K"
           onChange={(contextWindow) => onChange({ contextWindow })}
         />

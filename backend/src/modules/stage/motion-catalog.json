@@ -1,0 +1,76 @@
+[
+  {
+    "id": "dpa_c40939fe39b95f2f9cbbd034e1e66844",
+    "assetId": "7597330727050417400",
+    "name": "跺脚",
+    "description": "跺脚",
+    "image": "/stage/motions/images/dpa_c40939fe39b95f2f9cbbd034e1e66844.webp",
+    "motionUsage": "direct",
+    "fileUrl": "/stage/motions/cache/dpa_c40939fe39b95f2f9cbbd034e1e66844.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p26-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/95a786f73dca4a43abca2aaf0a3499d2.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1796148000&x-signature=ygLEenrZ0ch%2F%2Bmmgy3mVhIgZgjU%3D",
+    "sourceImageUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/eaa3c7a8847742f58f0d98f95e83b340~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888580&x-signature=h6WyaUNkMVsGt%2B3iCg8CMtjcwU8%3D"
+  },
+  {
+    "id": "dpa_4d021d4b554d59ef9a8548608d1c3a24",
+    "assetId": "7597330727050417399",
+    "name": "坐姿",
+    "description": "坐在马桶上",
+    "image": "/stage/motions/images/dpa_4d021d4b554d59ef9a8548608d1c3a24.webp",
+    "motionUsage": "direct",
+    "fileUrl": "/stage/motions/cache/dpa_4d021d4b554d59ef9a8548608d1c3a24.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p26-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/5490d80acf0b48319e8015542a4c83ea.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1793404800&x-signature=cmhdBFlcN%2F2rV%2FYe0NvE%2F%2F%2B30Z4%3D",
+    "sourceImageUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/e8e21a485d2b4a6f81053cb6a39ffdee~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888580&x-signature=6nqR3VoETPSB4ZFezZDWSDGDvN0%3D"
+  },
+  {
+    "id": "dpa_933f93dad0335ffd87521d6bb8f1dbce",
+    "assetId": "7597330727050417398",
+    "name": "祈祷",
+    "description": "站着摇晃身体祈祷",
+    "image": "/stage/motions/images/dpa_933f93dad0335ffd87521d6bb8f1dbce.webp",
+    "motionUsage": "direct",
+    "fileUrl": "/stage/motions/cache/dpa_933f93dad0335ffd87521d6bb8f1dbce.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/4d1cda6fa4b04fbcb627b63d0911c2dd.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1793404800&x-signature=UQwgZ6JJooV5dHjwk4fZDBLIuDs%3D",
+    "sourceImageUrl": "https://p26-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/44f89e6a72b742459608535b2d0fe193~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888580&x-signature=uOndR9oviPGsk5gi5RCosIOB9VI%3D"
+  },
+  {
+    "id": "dpa_db5252268a04515a88557965dd4d77ca",
+    "assetId": "7597330727050417390",
+    "name": "胜利待机",
+    "description": "Sporty Granny角色胜利后的待机动作",
+    "image": "/stage/motions/images/dpa_db5252268a04515a88557965dd4d77ca.webp",
+    "motionUsage": "direct",
+    "fileUrl": "/stage/motions/cache/dpa_db5252268a04515a88557965dd4d77ca.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/79e131661ef644e782e86b4242969f44.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1793404800&x-signature=XTfP2Ih5EoSZbwb6a6T4BXfnR2E%3D",
+    "sourceImageUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/a0503758a55f40c29a45971534f976f3~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888580&x-signature=Ufr3FUcjeLmwsMRnLL%2FAnlM9LmI%3D"
+  },
+  {
+    "id": "dpa_886247fbae0e5c6d8c55b9aac2f15d77",
+    "assetId": "20246891520502",
+    "name": "沿路径跑步",
+    "description": "In-place run cycle for following a path.",
+    "image": "/stage/motions/images/dpa_886247fbae0e5c6d8c55b9aac2f15d77.webp",
+    "motionUsage": "path-traversal",
+    "pathMetersPerCycle": 2.53155,
+    "fileUrl": "/stage/motions/cache/dpa_886247fbae0e5c6d8c55b9aac2f15d77.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p26-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/0a332e8dd3a9459c92397ecc8136f430.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1793404800&x-signature=TUgLX9Z%2BL7svpolK%2F07Qpqkpw%2Fs%3D",
+    "sourceImageUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/bebe323674a94204a06a93f7e650838a~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888582&x-signature=Wi%2FazxJ9hf0mAcuN%2Fh8Qe8hi7z8%3D"
+  },
+  {
+    "id": "dpa_b0a16aa274785bcb91fadaca92f18739",
+    "assetId": "20246891520501",
+    "name": "沿路径行走",
+    "description": "In-place walk cycle for following a path.",
+    "image": "/stage/motions/images/dpa_b0a16aa274785bcb91fadaca92f18739.webp",
+    "motionUsage": "path-traversal",
+    "pathMetersPerCycle": 1.7527,
+    "fileUrl": "/stage/motions/cache/dpa_b0a16aa274785bcb91fadaca92f18739.fbx",
+    "expiresAt": 1793404800000,
+    "sourceFileUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/bc9998b836b34ad099bf2423556fe6b0.fbx~tplv-tb4s082cfz-image.image?lk3s=fe9161e7&x-expires=1793404800&x-signature=GyMxccuIXGztnpn51SzYAwkA1aU%3D",
+    "sourceImageUrl": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-tb4s082cfz/c6c952e78a2d452faa0560b4524b87dc~tplv-tb4s082cfz-resize:0:0.image?lk3s=fe9161e7&x-expires=1824888582&x-signature=u9QhR0GTk1zq3n99hxr%2F5DVOMQg%3D"
+  }
+]

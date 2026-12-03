@@ -249,6 +249,19 @@ CREATE INDEX idx_agent_approvals_user ON agent_approvals (user_id);
 PRAGMA legacy_alter_table = OFF;
 `,
   },
+  {
+    version: 7,
+    name: "stage-node-scope",
+    // 导演台节点拥有独立的会话与活跃运行作用域；空字符串继续代表主画布。
+    sql: `
+ALTER TABLE agent_sessions ADD COLUMN stage_node_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_runs ADD COLUMN stage_node_id TEXT NOT NULL DEFAULT '';
+DROP INDEX uk_agent_runs_active_canvas;
+CREATE UNIQUE INDEX uk_agent_runs_active_canvas ON agent_runs (canvas_id, stage_node_id)
+  WHERE canvas_id <> '0' AND status IN (${ACTIVE_RUN_STATUSES});
+CREATE INDEX idx_agent_sessions_stage ON agent_sessions (user_id, canvas_id, stage_node_id, updated_at DESC);
+`,
+  },
 ];
 
 const checksum = (sql: string): string => createHash("sha256").update(sql).digest("hex");

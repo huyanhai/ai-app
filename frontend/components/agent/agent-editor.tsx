@@ -121,6 +121,7 @@ export function AgentEditor({
   attachments,
   mentions = true,
   skills = true,
+  compact = false,
 }: {
   handleRef: Ref<AgentEditorHandle>;
   nodes: NodeOption[];
@@ -133,6 +134,7 @@ export function AgentEditor({
   attachments?: AgentAttachments;
   mentions?: boolean;
   skills?: boolean;
+  compact?: boolean;
 }) {
   const editor = useRef<IEditorRef>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -362,8 +364,8 @@ export function AgentEditor({
           submitOnEnter={false}
           ariaLabel="Agent 消息"
           placeholder={pending.length ? "" : placeholder}
-          className="agent-scroll max-h-40 min-h-[60px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg py-0 text-[13.5px] leading-6 text-white/90 caret-white outline-none [&_p]:m-0 [&_p]:min-h-6 [&_p]:whitespace-pre-wrap [&_[data-lexical-text='true']]:align-middle"
-          placeholderClassName="pointer-events-none absolute left-0 top-0 text-[13.5px] leading-[1.75] text-white/30"
+          className={cn("agent-scroll overflow-y-auto whitespace-pre-wrap break-words rounded-lg py-0 text-[13.5px] leading-6 text-white/90 caret-white outline-none [&_p]:m-0 [&_p]:min-h-6 [&_p]:whitespace-pre-wrap [&_[data-lexical-text='true']]:align-middle", compact ? "max-h-24 min-h-6" : "max-h-40 min-h-[60px]")}
+          placeholderClassName={cn("pointer-events-none absolute left-0 top-0 text-[13.5px] leading-[1.75] text-white/30", compact && "right-0 truncate")}
           onFocus={() => requestAnimationFrame(() => commitSelection())}
           serializeToken={tokenText}
           onSerializedTextChange={updateValue}

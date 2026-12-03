@@ -7,7 +7,9 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "backend": "pnpm --filter backend run start:dev",
     "frontend": "pnpm --filter frontend run dev",
-    "dev": "pnpm --parallel --filter backend --filter frontend run dev"
+    "dev": "pnpm --parallel --filter backend --filter frontend run dev",
+    "sync:stage-motions": "node scripts/sync-stage-motions.mjs",
+    "test:stage-motion-sync": "node --test scripts/sync-stage-motions.test.mjs"
   },
   "keywords": [],
   "author": "",

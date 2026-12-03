@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Readable } from 'node:stream';
 import type { Request, Response } from 'express';
 import { ModelsService } from '../models/models.service';
@@ -7,6 +7,8 @@ import { RunContext } from './platform.types';
 
 @Injectable()
 export class ModelPlatformService {
+  private readonly logger = new Logger(ModelPlatformService.name);
+
   constructor(
     private readonly models: ModelsService,
     private readonly platform: AgentPlatformService,
@@ -127,6 +129,23 @@ export class ModelPlatformService {
       });
       stream.pipe(res);
     } catch (error) {
+      const cause =
+        error instanceof Error && 'cause' in error ? error.cause : undefined;
+      const code =
+        cause && typeof cause === 'object' && 'code' in cause
+          ? String(cause.code)
+          : undefined;
+      this.logger.error(
+        JSON.stringify({
+          event: 'model.proxy.error',
+          run_id: rc.run_id,
+          call_id: callId,
+          model_key: rc.model_key,
+          endpoint,
+          error: error instanceof Error ? error.name : 'UnknownError',
+          ...(code ? { cause_code: code } : {}),
+        }),
+      );
       this.platform.settleModelCall(
         rc,
         callId,

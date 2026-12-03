@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
+import { contextWindowTokens } from '@/common/llm/context-window';
 import { PrismaService } from '@/common/prisma/prisma.service';
 import { createCanvasTools, CanvasToolContext } from '@/common/llm/tools/canvas-tools';
 import { ModelsService } from '../models/models.service';
@@ -19,6 +20,7 @@ import { previzReviewError } from '@/common/utils/previz-rules';
 import { visualReferenceNodes, visualReferenceLabel, visualReferencePurpose } from '@/common/utils/visual-references';
 import { StageStoreService } from '../stage/stage-store.service';
 import { applyStageOperations, parseStageReadRequest, parseStageToolRequest, STAGE_PRESETS } from './stage-tools';
+import { parseStageMotionSearchRequest, searchStageMotions, stageMotionLibrary } from './stage-motions';
 
 type JsonObject = Record<string, any>;
 type ModelCall = {
@@ -42,16 +44,15 @@ const referenceLabel = (node: JsonObject) => String(node.data?.name?.trim() || n
   .replace(/\s*(?:·\s*)?(?:角色|道具)?三视图.*$/, '')
   .replace(/\s*(?:·\s*)?场景参考图.*$/, '')
   .trim();
-const contextTokens = (params: JsonObject) => {
-  const value = Number(params?.contextWindow ?? params?.context_window ?? 128000);
-  return value > 0 && value <= 1024 ? value * 1024 : value;
-};
+const contextTokens = (params: JsonObject) =>
+  contextWindowTokens(params?.contextWindow ?? params?.context_window);
 
 @Injectable()
 export class AgentPlatformService {
   private readonly logger = new Logger(AgentPlatformService.name);
   private readonly contexts = new Map<string, CanvasToolContext>();
   private readonly idempotency = new Map<string, { fingerprint: string; result: Promise<unknown> }>();
+  private readonly stageTools = new Map<string, Set<Promise<unknown>>>();
   private readonly executions = new Map<string, Promise<JsonObject>>();
   private readonly taskNodes = new Map<string, string>();
   private readonly calls = new Map<string, ModelCall>();
@@ -190,6 +191,9 @@ export class AgentPlatformService {
     await this.checkCanvas({ user_id: rc.user_id, canvas_id: rc.canvas_id });
     const runtime = await this.modelsService.runtime(rc.model_key, 'text');
     const params = JSON.parse(runtime.params || '{}');
+    const stageContext = rc.stage_node_id
+      ? `\n\n<导演台上下文>\n${JSON.stringify({ nodeId: rc.stage_node_id })}\n当前任务范围：编辑该三维导演台，保留未涉及的场景内容。操作三维场景时，先对该 nodeId 调用 stage_get_state 读取真实场景。\n</导演台上下文>`
+      : '';
     let first_message: string | undefined;
     if (body.message) {
       const state = await this.canvas.getState(rc.canvas_id);
@@ -205,7 +209,7 @@ export class AgentPlatformService {
         max_tokens: Number(params.maxTokens ?? params.max_tokens ?? 8192),
         vision: params.supportVision === true,
       },
-      system_prompt: systemPrompt,
+      system_prompt: systemPrompt + stageContext,
       tools: toolDeclarations.filter((tool) => params.supportVision === true || !tool.name.startsWith('canvas_inspect')),
       disabled_tools: [],
       ...(first_message ? { first_message } : {}),
@@ -216,6 +220,10 @@ export class AgentPlatformService {
   async tool(rc: RunContext, name: string, body: JsonObject, idemKey?: string) {
     const declaration = toolDeclarations.find((item) => item.name === name);
     if (!declaration) throw new NotFoundException('工具不存在');
+    const stageTool = name.startsWith('stage_');
+    if (stageTool && !this.runtime.canUseStageTools(rc.user_id, rc.run_id)) {
+      return this.toolResult(declaration, '这次运行已经暂停或结束，导演台调用没有执行。', true);
+    }
     if (['generate_media', 'canvas_delete', 'ask_user'].includes(name)) {
       return this.toolResult(declaration, '该工具需要先创建审批', true);
     }
@@ -230,6 +238,16 @@ export class AgentPlatformService {
       }
     }
     const result = this.executeTool(rc, declaration, body.tool_call_id || randomUUID(), body.args ?? {});
+    if (stageTool) {
+      const pending = this.stageTools.get(rc.run_id) ?? new Set<Promise<unknown>>();
+      this.stageTools.set(rc.run_id, pending);
+      pending.add(result);
+      const settled = () => {
+        pending.delete(result);
+        if (!pending.size && this.stageTools.get(rc.run_id) === pending) this.stageTools.delete(rc.run_id);
+      };
+      void result.then(settled, settled);
+    }
     if (key) this.idempotency.set(key, { fingerprint, result });
     return result;
   }
@@ -312,7 +330,9 @@ export class AgentPlatformService {
     return null;
   }
 
-  endRun(rc: RunContext) {
+  async endRun(rc: RunContext) {
+    const pending = this.stageTools.get(rc.run_id);
+    if (pending) await Promise.allSettled([...pending]);
     this.contexts.delete(rc.run_id);
     for (const key of this.idempotency.keys()) if (key.startsWith(`${rc.run_id}:`)) this.idempotency.delete(key);
     for (const key of this.executions.keys()) if (key.startsWith(`${rc.run_id}:`)) this.executions.delete(key);
@@ -475,17 +495,26 @@ export class AgentPlatformService {
         duration: snapshot.duration ?? 10, frameRate: snapshot.frameRate ?? 30,
         shots: (snapshot.shots ?? []).map(({ image: _image, ...shot }: JsonObject) => shot),
         captureCount: (snapshot.captures ?? []).length, assets, presets: STAGE_PRESETS,
+        motionLibrary: stageMotionLibrary(assets),
       };
     }
+    if (name === 'stage_search_motions') {
+      const request = parseStageMotionSearchRequest(args);
+      const [{ snapshot }, assets] = await Promise.all([
+        this.stages.load(rc.canvas_id, request.nodeId), this.stages.listAssets('motion'),
+      ]);
+      if (!snapshot) throw new BadRequestException('导演台尚未保存，请打开导演台并保存场景后重试');
+      return { nodeId: request.nodeId, ...searchStageMotions(assets, request) };
+    }
     if (name === 'stage_apply_ops') {
-      const { nodeId, expectedRevision, mode: requestedMode, operations } = parseStageToolRequest(args);
+      const { nodeId, expectedRevision, mode: requestedMode, activate, operations } = parseStageToolRequest(args);
       const { snapshot, revision } = await this.stages.load(rc.canvas_id, nodeId);
       if (!snapshot) throw new BadRequestException('导演台尚未保存，请打开导演台并保存场景后重试');
       if (revision !== expectedRevision) throw new ConflictException('导演台已更新，请先 stage_get_state 重新读取最新版本后重试');
       const mode = requestedMode ?? (snapshot.mode === 'dynamic' ? 'dynamic' : 'static');
-      const next = applyStageOperations(snapshot, mode, operations);
+      const next = applyStageOperations(snapshot, mode, operations, activate);
       const saved = await this.stages.save(rc.canvas_id, nodeId, next, expectedRevision, 'Agent 修改场景');
-      return { ok: true, nodeId, mode, revision: saved.revision, changes: operations.length, objectIds: next[mode === 'static' ? 'staticScene' : 'dynamicScene'].objects.map((object: JsonObject) => object.id) };
+      return { ok: true, nodeId, mode, activeMode: next.mode, revision: saved.revision, changes: operations.length, objectIds: next[mode === 'static' ? 'staticScene' : 'dynamicScene'].objects.map((object: JsonObject) => object.id) };
     }
     let context = this.contexts.get(rc.run_id);
     if (!context) {
@@ -594,6 +623,7 @@ export class AgentPlatformService {
       tool_end: {
         id: callId, name: declaration.name, is_error: isError,
         summary: isError ? content.slice(0, 120) : `${declaration.verb}完成`,
+        ...(isError ? { error_message: content } : {}),
         label: declaration.label, verb: declaration.verb,
         ...extra,
       },

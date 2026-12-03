@@ -50,3 +50,17 @@ describe('generation completion notifications', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });
+
+it('fences director tools when the embedded runtime is unavailable or has stopped', async () => {
+  const service = new AgentRuntimeService();
+  expect(service.canUseStageTools('1', 'run-1')).toBe(false);
+  const canUseStageTools = jest.fn(() => true);
+  (service as any).runtime = { engine: { canUseStageTools }, close: jest.fn(async () => {}) };
+  expect(service.canUseStageTools('1', 'run-1')).toBe(true);
+  expect(canUseStageTools).toHaveBeenCalledWith('1', 'run-1');
+  canUseStageTools.mockReturnValue(false);
+  expect(service.canUseStageTools('1', 'run-1')).toBe(false);
+  canUseStageTools.mockReturnValue(true);
+  await service.onModuleDestroy();
+  expect(service.canUseStageTools('1', 'run-1')).toBe(false);
+});

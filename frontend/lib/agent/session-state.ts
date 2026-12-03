@@ -1,5 +1,7 @@
 import type {
+  AdminPageContext,
   AgentApprovalDto,
+  AgentAttachmentDto,
   AgentEventDto,
   AgentRunStatus,
   AgentWatchBatchDto,
@@ -33,10 +35,22 @@ export type AgentStream = {
   thinking: string;
 };
 
+/** 已发出、但服务端 message.user 事件尚未到达的用户消息。不会写入事件序列。 */
+export type OptimisticUserMessage = {
+  id: string;
+  text: string;
+  steer: boolean;
+  runId?: string;
+  attachments: AgentAttachmentDto[];
+  pageContext?: AdminPageContext;
+};
+
 /** 一个会话在前端的状态 */
 export type AgentSessionState = {
   /** 持久化事件（seq > 0），按序号升序，没有重复 */
   events: AgentEventDto[];
+  /** 等待服务端确认的用户消息；用于发送接口准备期间立即渲染 */
+  optimisticUsers: OptimisticUserMessage[];
   /** 已收到的最大序号 */
   lastSeq: number;
   /**
@@ -84,6 +98,7 @@ export const ACTIVE_RUN_STATUSES: readonly AgentRunStatus[] = [
 /** 空会话 */
 export const emptySession = (): AgentSessionState => ({
   events: [],
+  optimisticUsers: [],
   lastSeq: 0,
   baseSeq: 0,
   contiguousSeq: 0,
@@ -102,6 +117,35 @@ export const emptySession = (): AgentSessionState => ({
 });
 
 const asString = (v: unknown) => (typeof v === "string" ? v : "");
+
+function reconcileOptimisticUser(
+  state: AgentSessionState,
+  ev: AgentEventDto,
+  allowUnbound = true,
+): AgentSessionState {
+  if (ev.type !== "message.user" || state.optimisticUsers.length === 0) return state;
+  const data = ev.data ?? {};
+  const text = asString(data.text);
+  const steer = data.steer === true;
+  const runId = ev.run_id;
+  const exact = state.optimisticUsers.findIndex(
+    (item) =>
+      item.steer === steer &&
+      item.text === text &&
+      !!item.runId &&
+      !!runId &&
+      item.runId === runId,
+  );
+  const fallback = state.optimisticUsers.findIndex(
+    (item) => allowUnbound && item.steer === steer && item.text === text && !item.runId,
+  );
+  const at = exact >= 0 ? exact : fallback;
+  if (at < 0) return state;
+  return {
+    ...state,
+    optimisticUsers: state.optimisticUsers.filter((_, index) => index !== at),
+  };
+}
 
 /** 把一条持久化事件折进衍生状态（运行状态、审批、计划、流式文字） */
 function foldDerived(state: AgentSessionState, ev: AgentEventDto): AgentSessionState {
@@ -181,44 +225,50 @@ function foldDerived(state: AgentSessionState, ev: AgentEventDto): AgentSessionS
  *   实时推送乱序到达时，衍生状态以序号大的为准（回放补来的旧事件不会把新状态倒回去）
  */
 export function applyAgentEvent(state: AgentSessionState, ev: AgentEventDto): AgentSessionState {
+  const reconciled = reconcileOptimisticUser(state, ev);
   if (ev.seq === 0) {
     const data = ev.data ?? {};
     if (ev.type === "message.delta") {
       const stream = {
         runId: ev.run_id,
-        text: state.stream.text + asString(data.text),
-        thinking: state.stream.thinking,
+        text: reconciled.stream.text + asString(data.text),
+        thinking: reconciled.stream.thinking,
       };
-      return { ...state, stream };
+      return { ...reconciled, stream };
     }
     if (ev.type === "thinking.delta") {
       const stream = {
         runId: ev.run_id,
-        text: state.stream.text,
-        thinking: state.stream.thinking + asString(data.text),
+        text: reconciled.stream.text,
+        thinking: reconciled.stream.thinking + asString(data.text),
       };
-      return { ...state, stream };
+      return { ...reconciled, stream };
     }
-    if (ev.type === "context.compacting") return { ...state, compacting: ev.run_id };
-    return state;
+    if (ev.type === "context.compacting") return { ...reconciled, compacting: ev.run_id };
+    return reconciled;
   }
-  if (state.events.some((e) => e.seq === ev.seq)) return state;
+  if (reconciled.events.some((e) => e.seq === ev.seq)) return reconciled;
 
-  const events = state.events.slice();
+  const events = reconciled.events.slice();
   let at = events.length;
   while (at > 0 && events[at - 1].seq > ev.seq) at--;
   events.splice(at, 0, ev);
 
-  let contiguousSeq = state.contiguousSeq;
+  let contiguousSeq = reconciled.contiguousSeq;
   // events 最前面 contiguousSeq - baseSeq 个就是 baseSeq+1..contiguousSeq，从它们后面接着数
-  let i = contiguousSeq - state.baseSeq;
+  let i = contiguousSeq - reconciled.baseSeq;
   while (i < events.length && events[i].seq === contiguousSeq + 1) {
     contiguousSeq++;
     i++;
   }
-  const next = { ...state, events, lastSeq: Math.max(state.lastSeq, ev.seq), contiguousSeq };
+  const next = {
+    ...reconciled,
+    events,
+    lastSeq: Math.max(reconciled.lastSeq, ev.seq),
+    contiguousSeq,
+  };
   // 比已处理的更旧的事件（回放补来的）只进列表，不改衍生状态
-  return ev.seq >= state.lastSeq ? foldDerived(next, ev) : next;
+  return ev.seq >= reconciled.lastSeq ? foldDerived(next, ev) : next;
 }
 
 /**
@@ -244,6 +294,11 @@ export function applyHistoryPage(
     contiguousSeq++;
   }
   const lastSeq = Math.max(state.lastSeq, contiguousSeq, events.at(-1)?.seq ?? 0);
+  const optimisticUsers = page.reduce(
+    (current, event) =>
+      reconcileOptimisticUser({ ...state, optimisticUsers: current }, event, false).optimisticUsers,
+    state.optimisticUsers,
+  );
 
   let folded: AgentSessionState = { ...emptySession(), events, lastSeq };
   for (const e of events) folded = foldDerived(folded, e);
@@ -256,6 +311,7 @@ export function applyHistoryPage(
 
   return {
     ...state,
+    optimisticUsers,
     compacting,
     events,
     lastSeq,

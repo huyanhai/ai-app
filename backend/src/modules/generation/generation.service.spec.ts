@@ -3,6 +3,8 @@ import { GenerationService } from './generation.service';
 
 const record = {
   id: 'job-1',
+  source: 'standalone',
+  workspaceId: 'workspace-1',
   kind: 'image',
   prompt: '一只猫',
   modelId: 'model-1',
@@ -17,6 +19,139 @@ const record = {
 };
 
 describe('GenerationService', () => {
+  it('lists only standalone jobs with parsed config and urls', async () => {
+    const prisma = { generationJob: { findMany: jest.fn().mockResolvedValue([record]) } };
+    const service = new GenerationService(prisma as any, {} as any);
+
+    await expect(service.list()).resolves.toEqual([{
+      ...record,
+      config: { ratio: '1:1', count: 2 },
+      urls: [],
+    }]);
+    expect(prisma.generationJob.findMany).toHaveBeenCalledWith({
+      where: { source: 'standalone' },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  });
+
+  it.each([undefined, 'canvas', 'legacy'])('creates standalone jobs regardless of input source %s', async (source) => {
+    const create = jest.fn().mockResolvedValue(record);
+    const transaction = {
+      generationJob: { create },
+      generationWorkspace: { create: jest.fn().mockResolvedValue({ id: record.workspaceId }) },
+    };
+    const service = new GenerationService({
+      $transaction: jest.fn((callback) => callback(transaction)),
+    } as any, {} as any);
+
+    await service.create({
+      kind: 'image',
+      prompt: ' 一只猫 ',
+      modelId: record.modelId,
+      modelName: record.modelName,
+      config: { ratio: '1:1', count: 2 },
+      source,
+    } as any);
+
+    expect(create).toHaveBeenCalledWith({
+      data: {
+        source: 'standalone',
+        workspaceId: record.workspaceId,
+        kind: 'image',
+        prompt: '一只猫',
+        modelId: record.modelId,
+        modelName: record.modelName,
+        config: record.config,
+      },
+    });
+    expect(transaction.generationWorkspace.create).toHaveBeenCalledWith({ data: { title: '一只猫' } });
+  });
+
+  it('appends a new job to the supplied workspace and updates its activity time', async () => {
+    const transaction = {
+      generationJob: { create: jest.fn().mockResolvedValue(record) },
+      generationWorkspace: {
+        findUnique: jest.fn().mockResolvedValue({ id: record.workspaceId }),
+        create: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+    const service = new GenerationService({ $transaction: jest.fn((callback) => callback(transaction)) } as any, {} as any);
+
+    const created = await service.create({
+      workspaceId: record.workspaceId, kind: 'image', prompt: '一只猫',
+      modelId: record.modelId, modelName: record.modelName, config: {},
+    });
+
+    expect(created.workspaceId).toBe(record.workspaceId);
+    expect(transaction.generationWorkspace.create).not.toHaveBeenCalled();
+    expect(transaction.generationJob.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ workspaceId: record.workspaceId }),
+    }));
+    expect(transaction.generationWorkspace.update).toHaveBeenCalledWith({
+      where: { id: record.workspaceId }, data: { updatedAt: expect.any(Date) },
+    });
+  });
+
+  it('rejects an unknown workspace instead of creating an unrelated conversation', async () => {
+    const transaction = {
+      generationWorkspace: { findUnique: jest.fn().mockResolvedValue(null) },
+      generationJob: { create: jest.fn() },
+    };
+    const service = new GenerationService({ $transaction: jest.fn((callback) => callback(transaction)) } as any, {} as any);
+
+    await expect(service.create({
+      workspaceId: 'missing', kind: 'image', prompt: '一只猫',
+      modelId: record.modelId, modelName: record.modelName, config: {},
+    })).rejects.toMatchObject({ status: 404 });
+    expect(transaction.generationJob.create).not.toHaveBeenCalled();
+  });
+
+  it('loads the complete history of only the requested workspace', async () => {
+    const prisma = {
+      generationWorkspace: { findUnique: jest.fn().mockResolvedValue({ id: record.workspaceId }) },
+      generationJob: { findMany: jest.fn().mockResolvedValue([record]) },
+    };
+    const service = new GenerationService(prisma as any, {} as any);
+
+    await expect(service.list(record.workspaceId)).resolves.toHaveLength(1);
+    expect(prisma.generationJob.findMany).toHaveBeenCalledWith({
+      where: { source: 'standalone', workspaceId: record.workspaceId },
+      orderBy: { createdAt: 'desc' },
+    });
+  });
+
+  it('returns a not-found error when opening a missing workspace', async () => {
+    const prisma = {
+      generationWorkspace: { findUnique: jest.fn().mockResolvedValue(null) },
+      generationJob: { findMany: jest.fn() },
+    };
+    const service = new GenerationService(prisma as any, {} as any);
+
+    await expect(service.list('missing')).rejects.toMatchObject({ status: 404 });
+    expect(prisma.generationJob.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '   ', 'x'.repeat(81), ['workspace-1']])('rejects invalid workspace identifiers', async (workspaceId) => {
+    const service = new GenerationService({} as any, {} as any);
+    await expect(service.list(workspaceId as string)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('returns persisted conversation summaries with a preview and job count', async () => {
+    const workspace = { id: record.workspaceId, title: '一只猫', createdAt: record.createdAt, updatedAt: record.updatedAt };
+    const prisma = { generationWorkspace: { findMany: jest.fn().mockResolvedValue([
+      { ...workspace, _count: { jobs: 2 }, jobs: [{ ...record, urls: '["/cat.png"]' }] },
+      { ...workspace, id: 'workspace-empty', _count: { jobs: 1 }, jobs: [] },
+    ]) } };
+    const service = new GenerationService(prisma as any, {} as any);
+
+    await expect(service.listWorkspaces()).resolves.toEqual([
+      { ...workspace, jobCount: 2, previewUrl: '/cat.png', previewKind: 'image' },
+      { ...workspace, id: 'workspace-empty', jobCount: 1, previewUrl: undefined, previewKind: undefined },
+    ]);
+  });
+
   it('persists every generated image url', async () => {
     const update = jest.fn().mockResolvedValue(record);
     const prisma = {

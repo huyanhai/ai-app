@@ -5,6 +5,7 @@ export type RunContext = {
   user_id: string;
   session_id: string;
   canvas_id: string;
+  stage_node_id?: string;
   mode?: string;
   model_key?: string;
   selection?: string[];
@@ -41,6 +42,9 @@ export function decodeRunContext(header?: string): RunContext {
   }
   if (value.selection && (!Array.isArray(value.selection) || value.selection.some((id) => typeof id !== 'string'))) {
     throw new BadRequestException('运行上下文的 selection 必须是字符串数组');
+  }
+  if (value.stage_node_id !== undefined && (typeof value.stage_node_id !== 'string' || !value.stage_node_id.trim() || value.stage_node_id.length > 128)) {
+    throw new BadRequestException('运行上下文的 stage_node_id 必须是长度不超过128个字符的非空字符串');
   }
   return value;
 }

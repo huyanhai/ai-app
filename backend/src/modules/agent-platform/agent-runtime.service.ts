@@ -58,6 +58,10 @@ export class AgentRuntimeService implements OnModuleDestroy {
     return this.runtime.app.inject(options);
   }
 
+  canUseStageTools(userId: string, runId: string): boolean {
+    return !this.stopped && (this.runtime?.engine.canUseStageTools(userId, runId) ?? false);
+  }
+
   async taskSettled(runId: string, taskId: string, status: string): Promise<void> {
     for (let attempt = 0; attempt < 3 && !this.stopped; attempt++) {
       try {

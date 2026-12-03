@@ -25,12 +25,14 @@ import {
   Rotate3D,
   Route,
   Scaling,
+  Settings2,
   Spline,
   UserRound,
 } from "lucide-react";
+import { Popover } from "@base-ui/react/popover";
 import { IconButton } from "@/components/ui/icon-button";
 import { Slider } from "@/components/ui/slider";
-import { NumberField } from "./controls";
+import { NumberField, Toggle } from "./controls";
 import { CameraEasing, CameraMotion, CameraProperty, CharacterAction, CharacterProperty, Shot, StageObject } from "./types";
 import { CameraCurveEditor } from "./camera-curve-editor";
 
@@ -80,6 +82,7 @@ type StageTimelineProps = {
   onCameraMotionMove: (cameraId: string, motionId: string, start: number) => void;
   onCameraMotionDelete: (cameraId: string, motionId: string) => void;
   onCameraCurveChange: (cameraId: string, property: "position" | "target", time: number, easing: CameraEasing) => void;
+  onCharacterCurveChange: (objectId: string, property: CharacterProperty, time: number, easing: CameraEasing) => void;
   onSelectionActiveChange: (active: boolean) => void;
   onCameraKeyframesDelete: (
     selection: { cameraId: string; property: CameraProperty; time: number }[],
@@ -92,6 +95,8 @@ type StageTimelineProps = {
     actionId: string,
     duration: number,
   ) => void;
+  onActionLoopChange: (objectId: string, actionId: string, loop: boolean) => void;
+  onActionDelete: (objectId: string, actionId: string) => void;
 };
 
 const keyframeKey = (
@@ -137,10 +142,13 @@ export function StageTimeline({
   onCameraMotionMove,
   onCameraMotionDelete,
   onCameraCurveChange,
+  onCharacterCurveChange,
   onSelectionActiveChange,
   onCameraKeyframesDelete,
   onCharacterKeyframesDelete,
   onActionDurationChange,
+  onActionLoopChange,
+  onActionDelete,
 }: StageTimelineProps) {
   const resizing = useRef<{
     objectId: string;
@@ -161,6 +169,10 @@ export function StageTimeline({
   const rulerScrollRef = useRef<HTMLDivElement>(null);
   const trackScrollRef = useRef<HTMLDivElement>(null);
   const shotScrollRef = useRef<HTMLDivElement>(null);
+  const horizontalScrollRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [scrollbarWidth, setScrollbarWidth] = useState(0);
   const [expandedCameras, setExpandedCameras] = useState<
     Record<string, boolean>
   >({});
@@ -169,13 +181,19 @@ export function StageTimeline({
   >({});
   const [cameraMenu, setCameraMenu] = useState<string | null>(null);
   const [characterMenu, setCharacterMenu] = useState<string | null>(null);
+  const [actionSettings, setActionSettings] = useState<{ objectId: string; actionId: string } | null>(null);
+  const [selectedAction, setSelectedAction] = useState<{ objectId: string; actionId: string } | null>(null);
   const [selectedKeyframes, setSelectedKeyframes] = useState<Set<string>>(
     new Set(),
   );
   const [selectedMotion, setSelectedMotion] = useState<{ cameraId: string; motionId: string } | null>(null);
-  const [editingCurve, setEditingCurve] = useState<{ cameraId: string; property: "position" | "target"; from: number; to: number } | null>(null);
-  const curveCamera = cameras.find((camera) => camera.id === editingCurve?.cameraId && !camera.locked);
-  const curveFrames = curveCamera && editingCurve ? [...(curveCamera.cameraKeyframes?.[editingCurve.property] ?? [])].sort((a, b) => a.time - b.time) : [];
+  const [editingCurve, setEditingCurve] = useState<({ cameraId: string; property: "position" | "target" } | { characterId: string; property: CharacterProperty }) & { from: number; to: number } | null>(null);
+  const curveObject = editingCurve && ("cameraId" in editingCurve
+    ? cameras.find((camera) => camera.id === editingCurve.cameraId && !camera.locked)
+    : characters.find((object) => object.id === editingCurve.characterId && !object.locked && !(editingCurve.property === "rotation" && object.pathAutoRotate)));
+  const curveFrames = curveObject && editingCurve ? [...("cameraId" in editingCurve
+    ? curveObject.cameraKeyframes?.[editingCurve.property] ?? []
+    : curveObject.characterKeyframes?.[editingCurve.property] ?? [])].sort((a, b) => a.time - b.time) : [];
   const curveFromIndex = curveFrames.findIndex((frame) => frame.time === editingCurve?.from);
   const curveFrom = curveFrames[curveFromIndex];
   const curveTo = curveFrames[curveFromIndex + 1];
@@ -192,6 +210,17 @@ export function StageTimeline({
     (_, index) => (index * duration) / 10,
   );
   const playheadLeft = `calc(${(currentTime / duration) * 100}% + ${7.5 - (16 * currentTime) / duration}px)`;
+  useEffect(() => {
+    const body = bodyScrollRef.current;
+    if (!open || !body) return;
+    setScrollLeft(rulerScrollRef.current?.scrollLeft ?? 0);
+    const updateGutter = () =>
+      setScrollbarWidth(body.offsetWidth - body.clientWidth);
+    const observer = new ResizeObserver(updateGutter);
+    observer.observe(body);
+    updateGutter();
+    return () => observer.disconnect();
+  }, [open]);
   const snapTimes = [
     ...cameras.flatMap((camera) => CAMERA_PROPERTIES.flatMap((property) => camera.cameraKeyframes?.[property.id]?.map((frame) => frame.time) ?? [])),
     ...characters.flatMap((character) => CHARACTER_PROPERTIES.flatMap((property) => character.characterKeyframes?.[property.id]?.map((frame) => frame.time) ?? [])),
@@ -209,6 +238,7 @@ export function StageTimeline({
   const selectKeyframes = (keys: string[]) => {
     setSelectedKeyframes(new Set(keys));
     setSelectedMotion(null);
+    setSelectedAction(null);
   };
   const editCurve = (camera: StageObject, property: "position" | "target", from: number, to: number) => {
     if (camera.locked || to <= from) return;
@@ -216,6 +246,25 @@ export function StageTimeline({
     onCameraSelect(camera.id);
     setEditingCurve({ cameraId: camera.id, property, from, to });
   };
+  const editCharacterCurve = (object: StageObject, property: CharacterProperty, from: number, to: number) => {
+    if (object.locked || (property === "rotation" && object.pathAutoRotate) || to <= from) return;
+    onPlayingChange(false);
+    onCharacterSelect(object.id);
+    setEditingCurve({ characterId: object.id, property, from, to });
+  };
+  const renderCurveSegments = (frames: { time: number; easing?: CameraEasing }[], label: string, disabled: boolean, onEdit: (from: number, to: number) => void) => frames.slice(0, -1).map((from, index) => {
+    const to = frames[index + 1];
+    if (to.time <= from.time) return null;
+    const description = `编辑${label}第 ${Math.round(from.time * frameRate)}–${Math.round(to.time * frameRate)} 帧的变化曲线`;
+    return <div key={`curve-${from.time}-${to.time}`} className="group/curve absolute inset-y-0"
+      style={{ left: `${(from.time / duration) * 100}%`, width: `${((to.time - from.time) / duration) * 100}%` }}>
+      <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/25 transition-colors group-hover/curve:bg-white/75 group-has-[:focus-visible]/curve:bg-white/75" />
+      <button type="button" aria-label={description} title={description} disabled={disabled}
+        className={`pointer-events-none absolute left-1/2 top-1/2 z-10 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border bg-[#292929] opacity-0 outline-none transition-opacity group-hover/curve:pointer-events-auto group-hover/curve:opacity-100 hover:border-white/60 hover:text-white focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:text-white/25 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${from.easing && from.easing !== "linear" ? "border-violet-300/50 text-violet-200" : "border-white/20 text-white/60"}`}
+        onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") event.stopPropagation(); }}
+        onClick={() => onEdit(from.time, to.time)}><Spline size={12} /></button>
+    </div>;
+  });
   const selectCameraMotion = (camera: StageObject, motion: CameraMotion, start = motion.start) => {
     const delta = start - motion.start;
     const keys = CAMERA_PROPERTIES.flatMap((property) => (camera.cameraKeyframes?.[property.id] ?? [])
@@ -269,8 +318,16 @@ export function StageTimeline({
       if (event.key === "Escape") {
         setSelectedKeyframes(new Set());
         setSelectedMotion(null);
+        setSelectedAction(null);
       }
       if (!["Delete", "Backspace"].includes(event.key)) return;
+      if (selectedAction) {
+        event.preventDefault();
+        onActionDelete(selectedAction.objectId, selectedAction.actionId);
+        setActionSettings(null);
+        setSelectedAction(null);
+        return;
+      }
       if (selectedMotion) {
         event.preventDefault();
         onCameraMotionDelete(selectedMotion.cameraId, selectedMotion.motionId);
@@ -292,11 +349,11 @@ export function StageTimeline({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cameras, characters, onCameraKeyframesDelete, onCameraMotionDelete, onCharacterKeyframesDelete, selectedKeyframes, selectedMotion]);
+  }, [cameras, characters, onActionDelete, onCameraKeyframesDelete, onCameraMotionDelete, onCharacterKeyframesDelete, selectedAction, selectedKeyframes, selectedMotion]);
 
   useEffect(() => {
-    onSelectionActiveChange(Boolean(selectedKeyframes.size || selectedMotion));
-  }, [onSelectionActiveChange, selectedKeyframes, selectedMotion]);
+    onSelectionActiveChange(Boolean(selectedKeyframes.size || selectedMotion || selectedAction));
+  }, [onSelectionActiveChange, selectedAction, selectedKeyframes, selectedMotion]);
 
   useEffect(() => () => onSelectionActiveChange(false), [onSelectionActiveChange]);
 
@@ -381,11 +438,13 @@ export function StageTimeline({
       rulerScrollRef.current,
       trackScrollRef.current,
       shotScrollRef.current,
+      horizontalScrollRef.current,
     ]) {
       if (target && target.scrollLeft !== source.scrollLeft) {
         target.scrollLeft = source.scrollLeft;
       }
     }
+    setScrollLeft(source.scrollLeft);
   };
   const startMarquee = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (
@@ -443,11 +502,11 @@ export function StageTimeline({
       event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
-  const renderActionSegments = (object: StageObject) =>
+  const renderActionSegments = (object: StageObject, showSettings = true) =>
     object.actions?.map((action) => (
       <div
         key={action.id}
-        className="group absolute inset-y-1 rounded overflow-hidden"
+        className="group/action absolute inset-y-1 rounded"
         style={{
           left: `${(action.start / duration) * 100}%`,
           width: `${Math.max(3, (action.duration / duration) * 100)}%`,
@@ -456,11 +515,53 @@ export function StageTimeline({
         <button
           type="button"
           title={`${action.name} · ${action.duration.toFixed(2)}秒`}
-          onClick={() => onTimeChange(action.start)}
-          className={`block h-full w-full overflow-hidden rounded border px-2 text-left text-[10px] leading-5 ${action.kind === "action" ? "border-violet-300/30 bg-violet-400/25 text-violet-100" : "border-emerald-300/30 bg-emerald-400/25 text-emerald-100"}`}
+          aria-pressed={selectedAction?.objectId === object.id && selectedAction.actionId === action.id}
+          onClick={() => { setSelectedAction({ objectId: object.id, actionId: action.id }); setSelectedKeyframes(new Set()); setSelectedMotion(null); onSelectionActiveChange(true); onCharacterSelect(object.id); onTimeChange(action.start); }}
+          className={`block h-full w-full overflow-hidden rounded border px-2 pr-7 text-left text-[10px] leading-5 ${selectedAction?.objectId === object.id && selectedAction.actionId === action.id ? "border-white/75" : ""} ${action.kind === "action" ? "border-violet-300/30 bg-violet-400/25 text-violet-100" : "border-emerald-300/30 bg-emerald-400/25 text-emerald-100"}`}
         >
           {action.name}
         </button>
+        {showSettings && <Popover.Root
+          open={actionSettings?.objectId === object.id && actionSettings.actionId === action.id}
+          onOpenChange={(open) => {
+            if (open) {
+              setSelectedAction({ objectId: object.id, actionId: action.id });
+              setSelectedKeyframes(new Set());
+              setSelectedMotion(null);
+              onSelectionActiveChange(true);
+              setCameraMenu(null);
+              setCharacterMenu(null);
+            }
+            setActionSettings((current) => open
+              ? { objectId: object.id, actionId: action.id }
+              : current?.objectId === object.id && current.actionId === action.id ? null : current);
+          }}
+        >
+          <Popover.Trigger
+            type="button"
+            aria-label={`${action.name}设置`}
+            title={`${action.name}设置`}
+            className="absolute right-1 top-1/2 z-20 -translate-y-1/2 rounded bg-[#202020]/90 p-1 text-white/65 opacity-0 hover:text-white focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/70 group-hover/action:opacity-100"
+          >
+            <Settings2 size={12} />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={12} className="z-[100]">
+              <Popover.Popup aria-label={`${action.name}设置`} className="w-64 max-w-[calc(100vw-24px)] rounded-2xl border border-white/10 bg-[#202020] p-3 text-white shadow-2xl outline-none">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium">{action.name}</div>
+                    <div className="mt-1 text-[10px] text-white/40">动作</div>
+                  </div>
+                  <button type="button" aria-label="关闭动作设置" onClick={() => setActionSettings(null)} className="rounded p-1.5 text-white/45 hover:bg-white/10 hover:text-white"><span aria-hidden>×</span></button>
+                </div>
+                <div className="rounded-xl border border-white/5 bg-black/15 px-3">
+                  <Toggle label="循环片段" checked={action.loop !== false} onChange={(loop) => onActionLoopChange(object.id, action.id, loop)} />
+                </div>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>}
         <button
           type="button"
           aria-label={`调整${action.name}时长`}
@@ -478,14 +579,8 @@ export function StageTimeline({
     const frames = [...(object.characterKeyframes?.[property] ?? [])].sort((a, b) => a.time - b.time);
     const label = CHARACTER_PROPERTIES.find((item) => item.id === property)?.label ?? property;
     return <>
-      {connect && frames.length > 1 && <div
-        className="pointer-events-none absolute top-1/2 h-px -translate-y-1/2 bg-white/25"
-        style={{
-          left: `${(frames[0].time / duration) * 100}%`,
-          width: `${((frames[frames.length - 1].time - frames[0].time) / duration) * 100}%`,
-        }}
-      />}
-      {frames.map((frame) => {
+      {connect && renderCurveSegments(frames, `${object.name}${label}`, object.locked || (property === "rotation" && Boolean(object.pathAutoRotate)), (from, to) => editCharacterCurve(object, property, from, to))}
+      {frames.map((frame, index) => {
         const key = keyframeKey(object.id, property, frame.time);
         const selected = selectedKeyframes.has(key);
         return <button
@@ -493,8 +588,9 @@ export function StageTimeline({
           key={key}
           data-character-keyframe={key}
           aria-label={`${object.name}${label}关键帧 ${frame.time.toFixed(2)}秒`}
-          title={`${frame.time.toFixed(2)} 秒`}
+          title={`${frame.time.toFixed(2)} 秒${frames[index + 1] ? " · 双击编辑至下一帧的变化曲线" : ""}`}
           onClick={() => { selectKeyframes([key]); onCharacterSelect(object.id); onTimeChange(frame.time); }}
+          onDoubleClick={() => { if (frames[index + 1]) editCharacterCurve(object, property, frame.time, frames[index + 1].time); }}
           className={`absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-sm p-1 hover:bg-white/10 ${selected ? "text-white" : "text-white/30 hover:text-white/60"}`}
           style={{ left: `${(frame.time / duration) * 100}%` }}
         >
@@ -601,15 +697,20 @@ export function StageTimeline({
         </IconButton>
         <button
           type="button"
-          className="text-[10px] text-white/40"
+          aria-label="重置时间轴缩放"
+          title="重置时间轴缩放"
+          className="min-w-8 text-[10px] text-white/40 tabular-nums"
           onClick={() => onZoomChange(1)}
         >
-          1×
+          {zoom}×
         </button>
       </div>
       {open && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex h-8 shrink-0">
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            className="flex h-8 shrink-0"
+            style={{ paddingRight: scrollbarWidth }}
+          >
             <div className="h-8 w-44 shrink-0 border-r border-white/5" />
             <div
               ref={rulerScrollRef}
@@ -635,18 +736,13 @@ export function StageTimeline({
                     className="absolute inset-0 h-8 w-full cursor-col-resize opacity-0"
                   />
                 </div>
-                <div
-                  className="pointer-events-none absolute bottom-0 top-0 w-px bg-red-400"
-                  style={{ left: playheadLeft }}
-                >
-                  <div className="absolute left-0 top-0 h-8 w-1.5 -translate-x-1/2 rounded-full bg-red-400" />
-                </div>
               </div>
             </div>
           </div>
           <div
             data-timeline-scroll
-            className="flex min-h-0 flex-1 overflow-y-auto"
+            ref={bodyScrollRef}
+            className="stage-timeline-scrollbar flex min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
           >
           <div className="flex min-h-full w-44 shrink-0 flex-col self-start border-r border-white/5 text-xs text-white/50">
             {cameras.map((camera) => (
@@ -748,7 +844,7 @@ export function StageTimeline({
             ))}
             {visibleCharacters.map((object) => (
               <div key={object.id} className="relative">
-                <div className="mt-1 flex h-8 items-center pr-2">
+                <div data-selected={selectedCameraId === object.id || undefined} className={`mt-1 flex h-8 items-center pr-2 ${selectedCameraId === object.id ? "bg-white/[0.06] text-white/80" : ""}`}>
                   <button
                     type="button"
                     aria-label={`${expandedCharacters[object.id] ? "收起" : "展开"}${object.name}属性`}
@@ -864,7 +960,7 @@ export function StageTimeline({
           <div
             ref={trackScrollRef}
             onScroll={(event) => syncHorizontalScroll(event.currentTarget)}
-            className="flex min-h-full min-w-0 flex-1 flex-col self-start overflow-x-auto overflow-y-hidden"
+            className="flex min-h-full min-w-0 flex-1 flex-col self-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <div
               className="relative flex min-w-full flex-1 flex-col"
@@ -887,7 +983,7 @@ export function StageTimeline({
                 ].sort((a, b) => a - b);
                 return (
                   <div key={camera.id} className="mx-2">
-                    <div className="relative h-8 rounded bg-black/20">
+                    <div className={`relative h-8 rounded ${selectedCameraId === camera.id ? "bg-white/[0.06]" : "bg-black/20"}`}>
                       {trackGrid()}
                       {camera.cameraMotions?.map((motion) => {
                         const selected = selectedMotion?.cameraId === camera.id && selectedMotion.motionId === motion.id;
@@ -953,7 +1049,7 @@ export function StageTimeline({
                         return (
                           <div
                             key={property.id}
-                            className="relative h-8 rounded bg-black/20"
+                            className={`relative h-8 rounded ${selectedCameraId === camera.id ? "bg-white/[0.06]" : "bg-black/20"}`}
                           >
                             {trackGrid()}
                             {property.id !== "position" && property.id !== "target" && frames.length > 1 && (
@@ -965,18 +1061,7 @@ export function StageTimeline({
                                 }}
                               />
                             )}
-                            {(property.id === "position" || property.id === "target") && frames.slice(0, -1).map((from, index) => {
-                              const to = frames[index + 1];
-                              if (to.time <= from.time) return null;
-                              const label = `编辑${camera.name}${property.label}第 ${Math.round(from.time * frameRate)}–${Math.round(to.time * frameRate)} 帧的变化曲线`;
-                              return <div key={`curve-${from.time}-${to.time}`} className="group/curve absolute inset-y-0"
-                                style={{ left: `${(from.time / duration) * 100}%`, width: `${((to.time - from.time) / duration) * 100}%` }}>
-                                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/25 transition-colors group-hover/curve:bg-white/75 group-has-[:focus-visible]/curve:bg-white/75" />
-                                <button type="button" aria-label={label} title={label} disabled={camera.locked}
-                                  className={`pointer-events-none absolute left-1/2 top-1/2 z-10 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border bg-[#292929] opacity-0 outline-none transition-opacity group-hover/curve:pointer-events-auto group-hover/curve:opacity-100 hover:border-white/60 hover:text-white focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-violet-400 disabled:cursor-not-allowed disabled:text-white/25 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${from.easing && from.easing !== "linear" ? "border-violet-300/50 text-violet-200" : "border-white/20 text-white/60"}`}
-                                  onClick={() => editCurve(camera, property.id as "position" | "target", from.time, to.time)}><Spline size={12} /></button>
-                              </div>;
-                            })}
+                            {(property.id === "position" || property.id === "target") && renderCurveSegments(frames, `${camera.name}${property.label}`, camera.locked, (from, to) => editCurve(camera, property.id as "position" | "target", from, to))}
                             {frames.map((frame, index) => {
                               const key = keyframeKey(
                                 camera.id,
@@ -1022,23 +1107,23 @@ export function StageTimeline({
               <div className="mx-2 mt-1">
                 {visibleCharacters.map((object) => (
                   <div key={object.id}>
-                    <div className="relative h-8 rounded bg-black/20">
+                    <div className={`relative h-8 rounded ${selectedCameraId === object.id ? "bg-white/[0.06]" : "bg-black/20"}`}>
                       {trackGrid()}
                       {renderActionSegments(object)}
                       {renderCharacterMainKeyframes(object)}
                     </div>
                     {expandedCharacters[object.id] && (
                       <>
-                        {object.type === "character" && <div className="relative h-8 rounded bg-black/20">
+                        {object.type === "character" && <div className={`relative h-8 rounded ${selectedCameraId === object.id ? "bg-white/[0.06]" : "bg-black/20"}`}>
                           {trackGrid()}
                           <div className="absolute inset-0">
-                            {renderActionSegments(object)}
+                            {renderActionSegments(object, false)}
                           </div>
                         </div>}
                         {CHARACTER_PROPERTIES.map((property) => (
                           <div
                             key={property.id}
-                            className="relative h-8 rounded bg-black/20"
+                            className={`relative h-8 rounded ${selectedCameraId === object.id ? "bg-white/[0.06]" : "bg-black/20"}`}
                           >
                             {trackGrid()}
                             {renderCharacterKeyframes(object, property.id, true)}
@@ -1049,14 +1134,13 @@ export function StageTimeline({
                   </div>
                 ))}
               </div>
-              <div
-                className="pointer-events-none absolute bottom-0 top-0 w-px bg-red-400"
-                style={{ left: playheadLeft }}
-              />
             </div>
           </div>
           </div>
-          <div className="flex h-8 shrink-0">
+          <div
+            className="flex h-8 shrink-0"
+            style={{ paddingRight: scrollbarWidth }}
+          >
             <button
               type="button"
               onClick={onCaptureShot}
@@ -1107,16 +1191,54 @@ export function StageTimeline({
                     </button>
                   )}
                 </div>
-                <div
-                  className="pointer-events-none absolute bottom-0 top-0 w-px bg-red-400"
-                  style={{ left: playheadLeft }}
-                />
+              </div>
+            </div>
+          </div>
+          <div
+            className="flex h-3 shrink-0"
+            style={{ paddingRight: scrollbarWidth }}
+          >
+            <div className="w-44 shrink-0" />
+            <div
+              ref={horizontalScrollRef}
+              role="region"
+              aria-label="横向滚动时间轴"
+              tabIndex={0}
+              onScroll={(event) => syncHorizontalScroll(event.currentTarget)}
+              className="stage-timeline-scrollbar min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+            >
+              <div
+                className="h-px min-w-full"
+                style={{ width: `${Math.max(100, zoom * 100)}%` }}
+              />
+            </div>
+          </div>
+          <div
+            className="pointer-events-none absolute bottom-3 left-44 top-0 z-20 overflow-hidden"
+            style={{ right: scrollbarWidth }}
+          >
+            <div
+              className="relative h-full min-w-full"
+              style={{
+                width: `${Math.max(100, zoom * 100)}%`,
+                transform: `translateX(-${scrollLeft}px)`,
+              }}
+            >
+              <div
+                data-timeline-playhead
+                className="absolute inset-y-0 w-px bg-white"
+                style={{ left: playheadLeft }}
+              >
+                <div className="absolute left-0 top-0 h-8 w-1.5 -translate-x-1/2 rounded-full bg-white" />
               </div>
             </div>
           </div>
         </div>
       )}
-      {editingCurve && curveCamera && curveFrom && curveTo?.time === editingCurve.to && <CameraCurveEditor key={`${editingCurve.cameraId}-${editingCurve.property}-${editingCurve.from}-${editingCurve.to}`} name={curveCamera.name} propertyLabel={editingCurve.property === "position" ? "机位位置" : "注视点"} from={curveFrom} to={curveTo} frameRate={frameRate} onChange={(easing) => onCameraCurveChange(curveCamera.id, editingCurve.property, curveFrom.time, easing)} onClose={() => setEditingCurve(null)} />}
+      {editingCurve && curveObject && curveFrom && curveTo?.time === editingCurve.to && <CameraCurveEditor key={`${curveObject.id}-${editingCurve.property}-${editingCurve.from}-${editingCurve.to}`} name={curveObject.name} propertyLabel={"cameraId" in editingCurve ? editingCurve.property === "position" ? "机位位置" : "注视点" : CHARACTER_PROPERTIES.find((property) => property.id === editingCurve.property)?.label ?? editingCurve.property} from={curveFrom} to={curveTo} frameRate={frameRate} onChange={(easing) => {
+        if ("cameraId" in editingCurve) onCameraCurveChange(curveObject.id, editingCurve.property, curveFrom.time, easing);
+        else onCharacterCurveChange(curveObject.id, editingCurve.property, curveFrom.time, easing);
+      }} onClose={() => setEditingCurve(null)} />}
     </section>
   );
 }

@@ -16,6 +16,7 @@ export type CharacterAction = {
   kind: "action" | "walk" | "run";
   start: number;
   duration: number;
+  loop?: boolean;
   motionAssetId?: string;
   motionUrl?: string;
 };
@@ -24,6 +25,7 @@ export type CharacterKeyframe = {
   time: number;
   value: StagePoint;
   actionId?: string;
+  easing?: CameraEasing;
 };
 
 export type CharacterPose = {

@@ -20,8 +20,14 @@ import type {
 export const getAgentModels = async (): Promise<AgentModelDto[]> =>
   (await agentRequest<AgentModelDto[] | null>("/models")) ?? [];
 
-export const listAgentSessions = async (canvasId: string): Promise<AgentSessionDto[]> =>
-  (await agentRequest<AgentSessionDto[] | null>(`/canvas/${encodeURIComponent(canvasId)}/agent/sessions`)) ?? [];
+export const listAgentSessions = async (
+  canvasId: string,
+  stageNodeId?: string,
+): Promise<AgentSessionDto[]> =>
+  (await agentRequest<AgentSessionDto[] | null>(
+    `/canvas/${encodeURIComponent(canvasId)}/agent/sessions`,
+    { query: stageNodeId ? { stage_node_id: stageNodeId } : { stage_node_id: "" } },
+  )) ?? [];
 
 export const createAgentSession = (canvasId: string, data: CreateAgentSessionReq) =>
   agentRequest<AgentSessionDto>(`/canvas/${encodeURIComponent(canvasId)}/agent/sessions`, {

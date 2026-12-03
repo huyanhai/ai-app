@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { stageApi } from "@/lib/stage-api";
 import { canvasHistoryApi } from "@/lib/canvas-history";
 import { getStageStorageKey } from "./reference";
@@ -18,20 +18,34 @@ export function useStageDocument(canvasId: string, nodeId: string) {
   const [captures, setCaptures] = useState(initial.current.captures ?? []);
   const [duration, setDuration] = useState(20);
   const [frameRate, setFrameRate] = useState(30);
-  const [activeCameraId, setActiveCameraId] = useState(initial.current.objects.find((object) => object.type === "camera")?.id ?? "");
+  const [activeCameraId, setActiveCameraIdState] = useState(initial.current.objects.find((object) => object.type === "camera")?.id ?? "");
   const [dirty, setDirty] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [revisions, setRevisions] = useState<StageRevision[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const revision = useRef(0);
+  const undoStack = useRef<StageSnapshot[]>([]);
+  const redoStack = useRef<StageSnapshot[]>([]);
+  const undoGroupPending = useRef(false);
+  const undoGroupGeneration = useRef(0);
+  const pendingValues = useRef(new Map<string, unknown>());
+  const activeCameraIdRef = useRef(activeCameraId);
+  activeCameraIdRef.current = activeCameraId;
   const scenes = useRef({ static: initial.current.staticScene, dynamic: initial.current.dynamicScene });
   const exported = useRef<Partial<StageSnapshot>>({});
   const savedContent = useRef("");
   const savingRef = useRef<Promise<void> | null>(null);
   const draftSuspended = useRef(false);
   const storageKey = getStageStorageKey(nodeId);
+  const setActiveCameraId = useCallback((action: SetStateAction<string>) => {
+    const next = typeof action === "function" ? action(activeCameraIdRef.current) : action;
+    activeCameraIdRef.current = next;
+    setActiveCameraIdState(next);
+  }, []);
   const current = useRef<StageSnapshot>(initial.current);
   current.current = {
     ...exported.current,
@@ -51,6 +65,63 @@ export function useStageDocument(canvasId: string, nodeId: string) {
     setCaptures(next.captures ?? []);
     setActiveCameraId(next.activeCameraId && next.objects.some((object) => object.id === next.activeCameraId && object.type === "camera") ? next.activeCameraId : next.objects.find((object) => object.type === "camera")?.id ?? "");
   }, []);
+
+  const resetUndoHistory = useCallback(() => {
+    undoStack.current = [];
+    redoStack.current = [];
+    undoGroupPending.current = false;
+    undoGroupGeneration.current++;
+    pendingValues.current.clear();
+    setCanUndo(false);
+    setCanRedo(false);
+  }, []);
+
+  const recordUndo = useCallback(() => {
+    if (undoGroupPending.current) return;
+    undoStack.current.push(structuredClone(current.current));
+    if (undoStack.current.length > 100) undoStack.current.shift();
+    redoStack.current = [];
+    setCanUndo(true);
+    setCanRedo(false);
+    undoGroupPending.current = true;
+    const generation = ++undoGroupGeneration.current;
+    queueMicrotask(() => {
+      if (generation !== undoGroupGeneration.current) return;
+      undoGroupPending.current = false;
+      pendingValues.current.clear();
+    });
+  }, []);
+
+  const trackSetter = <T,>(key: string, setter: Dispatch<SetStateAction<T>>, value: T): Dispatch<SetStateAction<T>> => (action) => {
+    const previous = pendingValues.current.has(key) ? pendingValues.current.get(key) as T : value;
+    const next = typeof action === "function" ? (action as (current: T) => T)(previous) : action;
+    if (Object.is(previous, next)) return;
+    pendingValues.current.set(key, next);
+    recordUndo();
+    setter(next);
+  };
+
+  const undo = useCallback(() => {
+    const previous = undoStack.current.pop();
+    if (!previous) return;
+    redoStack.current.push(structuredClone(current.current));
+    const next = { ...previous, activeCameraId: activeCameraIdRef.current };
+    apply(next);
+    setDirty(content(next) !== savedContent.current);
+    setCanUndo(undoStack.current.length > 0);
+    setCanRedo(true);
+  }, [apply]);
+
+  const redo = useCallback(() => {
+    const nextSnapshot = redoStack.current.pop();
+    if (!nextSnapshot) return;
+    undoStack.current.push(structuredClone(current.current));
+    const next = { ...nextSnapshot, activeCameraId: activeCameraIdRef.current };
+    apply(next);
+    setDirty(content(next) !== savedContent.current);
+    setCanUndo(true);
+    setCanRedo(redoStack.current.length > 0);
+  }, [apply]);
 
   const cache = useCallback((snapshot: StageSnapshot, clearDraft: boolean) => {
     try {
@@ -100,10 +171,11 @@ export function useStageDocument(canvasId: string, nodeId: string) {
       } catch { /* Keep a readable server snapshot when local recovery is unavailable. */ }
     }
     const next = normalizeStageSnapshot(snapshot);
+    resetUndoHistory();
     apply(next); savedContent.current = needsSave ? "" : content(next);
     setDirty(needsSave); setLoaded(true); setError("");
     if (!needsSave) cache(next, true);
-  }, [apply, cache, canvasId, nodeId, storageKey]);
+  }, [apply, cache, canvasId, nodeId, resetUndoHistory, storageKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -184,10 +256,21 @@ export function useStageDocument(canvasId: string, nodeId: string) {
     if (!loaded) throw new Error("场景尚未加载完成，请稍后重试");
     await write(async () => {
       const result = await stageApi.save(canvasId, nodeId, item.snapshot, revision.current, `恢复版本 ${item.revision}`);
-      revision.current = result.revision; apply(result.snapshot); savedContent.current = content(current.current); setDirty(false); setNotice("");
+      revision.current = result.revision; resetUndoHistory(); apply(result.snapshot); savedContent.current = content(current.current); setDirty(false); setNotice("");
       cache(result.snapshot, true);
     });
     await loadRevisions().catch(() => setNotice("版本已恢复，历史列表刷新失败，请重新打开修订历史"));
   };
-  return { settings, setSettings, objects, setObjects, mode, setMode, shots, setShots, captures, setCaptures, duration, setDuration, frameRate, setFrameRate, activeCameraId, setActiveCameraId, dirty, setDirty, loaded, saving, error, notice, save, load, apply, switchScene, persistExport, revisions, loadRevisions, applyRevision, suspendDraft, current, revision };
+  return {
+    settings, setSettings: trackSetter("settings", setSettings, settings),
+    objects, setObjects: trackSetter("objects", setObjects, objects),
+    mode, setMode: trackSetter("mode", setMode, mode),
+    shots, setShots: trackSetter("shots", setShots, shots),
+    captures, setCaptures: trackSetter("captures", setCaptures, captures),
+    duration, setDuration: trackSetter("duration", setDuration, duration),
+    frameRate, setFrameRate: trackSetter("frameRate", setFrameRate, frameRate),
+    activeCameraId, setActiveCameraId, dirty, setDirty, loaded, saving, error, notice,
+    save, load, apply, switchScene, persistExport, revisions, loadRevisions, applyRevision,
+    undo, redo, canUndo, canRedo, recordUndo, suspendDraft, current, revision,
+  };
 }

@@ -84,7 +84,7 @@ function validateScene(value: unknown) {
         if (!(key === 'cameraKeyframes' ? ['position', 'target', 'fov', 'roll'] : ['position', 'rotation', 'scale']).includes(property) ||
           !Array.isArray(frames) || frames.length > 5000 || frames.some((frame) => !record(frame) || !finite(frame.time, 0, 3600) ||
             (vector ? !point(frame.value) : !finite(frame.value)) ||
-            (key === 'cameraKeyframes' && frame.easing !== undefined && !cameraEasing(frame.easing)))) fail('导演台关键帧无效');
+            (frame.easing !== undefined && !cameraEasing(frame.easing)))) fail('导演台关键帧无效');
       }
     }
     for (const key of ['actions', 'cameraMotions']) {

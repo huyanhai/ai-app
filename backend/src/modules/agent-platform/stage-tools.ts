@@ -29,6 +29,7 @@ const requestSchema = z.object({
   nodeId: id,
   expectedRevision: z.number().int().nonnegative(),
   mode: z.enum(['static', 'dynamic']).optional(),
+  activate: z.boolean().optional(),
   operations: operationsSchema,
 }).strict();
 
@@ -44,18 +45,24 @@ export function parseStageToolRequest(value: unknown) {
   return result.data;
 }
 
-export function applyStageOperations(snapshot: JsonRecord, mode: 'static' | 'dynamic', input: unknown): JsonRecord {
+export function applyStageOperations(snapshot: JsonRecord, mode: 'static' | 'dynamic', input: unknown, activate = false): JsonRecord {
   const parsed = operationsSchema.safeParse(input);
   if (!parsed.success) throw new BadRequestException('导演台操作参数无效');
   const next = JSON.parse(JSON.stringify(snapshot)) as JsonRecord;
   next.version = 2;
-  next.mode = snapshot.mode === 'dynamic' ? 'dynamic' : 'static';
+  next.mode = activate ? mode : snapshot.mode === 'dynamic' ? 'dynamic' : 'static';
   next.staticScene ??= { settings: next.settings, objects: next.objects };
   next.dynamicScene ??= JSON.parse(JSON.stringify({ settings: next.settings, objects: next.objects }));
   const scene = next[mode === 'static' ? 'staticScene' : 'dynamicScene'];
   if (!scene || !Array.isArray(scene.objects) || !scene.settings) throw new BadRequestException('导演台场景尚未保存，请在导演台保存后重试');
 
   for (const operation of parsed.data) {
+    if (mode === 'static' && (
+      (operation.op === 'upsert_object' && (
+        ['cameraKeyframes', 'characterKeyframes'].some((key) => Object.values(operation.object[key] ?? {}).some((frames) => Array.isArray(frames) && frames.length > 0)) ||
+        ['actions', 'cameraMotions', 'path', 'cameraPath', 'targetPath'].some((key) => Array.isArray(operation.object[key]) && operation.object[key].length > 0)
+      )) || (operation.op === 'set_timeline' && operation.shots?.length)
+    )) throw new BadRequestException('轨道动画和分镜只能写入动态预演。请先 stage_get_state mode="dynamic" 读取动态场景，必要时复制本任务所需的静态对象，再 stage_apply_ops mode="dynamic" activate=true 写入并激活动态预演；保留另一模式和已有动态对象。');
     if (operation.op === 'upsert_object') {
       const index = scene.objects.findIndex((object: JsonRecord) => object.id === operation.object.id);
       const existing = index >= 0 ? scene.objects[index] : undefined;
@@ -109,7 +116,7 @@ export function applyStageOperations(snapshot: JsonRecord, mode: 'static' | 'dyn
   if (next.mode === mode) {
     next.settings = scene.settings;
     next.objects = scene.objects;
-    if (next.activeCameraId && !scene.objects.some((object: JsonRecord) => object.id === next.activeCameraId && object.type === 'camera')) {
+    if (!scene.objects.some((object: JsonRecord) => object.id === next.activeCameraId && object.type === 'camera')) {
       next.activeCameraId = scene.objects.find((object: JsonRecord) => object.type === 'camera').id;
     }
   }

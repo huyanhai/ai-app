@@ -7,6 +7,12 @@ const rc: RunContext = {
   run_id: 'run-cuid', user_id: '1', session_id: 'session-uuid', canvas_id: 'canvas-uuid', model_key: 'text-model',
 };
 
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
 const setup = () => {
   const node = {
     id: 'image-node', type: 'imageNode', position: { x: 0, y: 0 },
@@ -23,12 +29,12 @@ const setup = () => {
   const models = {
     list: jest.fn(async () => [{
       id: 'text-model', name: '文本模型', category: 'text', enabled: true,
-      description: '', params: { supportVision: true, contextWindow: 64000, maxTokens: 4096 },
+      description: '', params: { supportVision: true, contextWindow: 64, maxTokens: 4096 },
     }]),
     runtime: jest.fn(async (id: string, category: string) => ({
       id: category === 'text' ? 'text-model' : 'image-model', name: category === 'text' ? '文本模型' : '图片模型',
       modelId: 'upstream-model', baseURL: 'http://model', apiKey: 'secret',
-      params: JSON.stringify({ supportVision: true, contextWindow: 64000, maxTokens: 4096 }),
+      params: JSON.stringify({ supportVision: true, contextWindow: 64, maxTokens: 4096 }),
     })),
   };
   const generation = {
@@ -42,7 +48,7 @@ const setup = () => {
     canvasState: { findUnique: jest.fn(), update: jest.fn(async () => ({})) },
   };
   prisma.$transaction = jest.fn(async (callback) => callback(prisma));
-  const runtime = { taskSettled: jest.fn(async () => {}) };
+  const runtime = { taskSettled: jest.fn(async () => {}), canUseStageTools: jest.fn(() => true) };
   const stageSettings = { environment: '影棚', backgroundColor: '#111111', groundColor: '#242424', showGround: true, groundOpacity: 50, exposure: 1, showGrid: true, mainLight: { color: '#ffffff', intensity: 3 }, fillLight: { color: '#ffffff', intensity: 2 }, rimLight: { color: '#ffffff', intensity: 1 } };
   const stageCamera = { id: 'camera-1', type: 'camera', name: '机位', position: [0, 2, 5], rotation: [0, 0, 0], scale: [1, 1, 1], locked: false };
   const stageSnapshot = { version: 2, mode: 'static', settings: stageSettings, objects: [stageCamera], staticScene: { settings: stageSettings, objects: [stageCamera] }, dynamicScene: { settings: stageSettings, objects: [{ ...stageCamera, id: 'dynamic-camera' }] }, shots: [], captures: [{ id: 'capture', image: 'data:image/png;base64,AAAA', name: '截图', duration: 3 }], duration: 10, frameRate: 30, preview: 'data:image/png;base64,AAAA' };
@@ -77,7 +83,7 @@ describe('AgentPlatformService', () => {
   it('prepares the real model, tools and canvas first message', async () => {
     const { service } = setup();
     const result = await service.prepare(rc, { message: '创建镜头', max_steps: 12 });
-    expect(result.model).toEqual({ name: '文本模型', api: 'chat', context_window: 64000, max_tokens: 4096, vision: true });
+    expect(result.model).toEqual({ name: '文本模型', api: 'chat', context_window: 65536, max_tokens: 4096, vision: true });
     expect(result.system_prompt).toContain('提示词必须使用中文');
     expect(result.system_prompt).toContain('每段通常持续2-4秒');
     expect(result.system_prompt).toContain('不得按每秒一段机械拆分');
@@ -87,7 +93,34 @@ describe('AgentPlatformService', () => {
     expect(result.first_message).toContain('canvas-uuid');
     expect(result.first_message).toContain('最多 12 步');
     expect(result.tools.map((tool) => tool.name)).toContain('canvas_apply_ops');
-    expect(result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['stage_get_state', 'stage_apply_ops']));
+    expect(result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['stage_get_state', 'stage_search_motions', 'stage_apply_ops']));
+    const stageWrite = result.tools.find((tool) => tool.name === 'stage_apply_ops')!.parameters as any;
+    expect(stageWrite.properties.activate.type).toBe('boolean');
+    const stageObject = stageWrite.properties.operations.items.properties.object.properties;
+    expect(stageObject.cameraMotions.items.required).toContain('duration');
+    expect(stageObject.cameraKeyframes.properties.position.items.properties.motionId.type).toBe('string');
+    expect(stageObject.pose.required).toContain('rotations');
+    expect(result.system_prompt).toContain('mode=dynamic、activate=true');
+  });
+
+  it('keeps director-stage scope in system context instead of appending it to the user message', async () => {
+    const { service } = setup();
+    const stage = { ...rc, stage_node_id: 'stage-node' };
+    expect(decodeRunContext(Buffer.from(JSON.stringify(stage)).toString('base64url'))).toEqual(stage);
+    for (const stage_node_id of ['', 123, 'a'.repeat(129)]) {
+      expect(() => decodeRunContext(Buffer.from(JSON.stringify({ ...rc, stage_node_id })).toString('base64url'))).toThrow(BadRequestException);
+    }
+    const message = '让角色向前走';
+    const result = await service.prepare(stage, { message });
+    expect(result.system_prompt).toContain('"nodeId":"stage-node"');
+    expect(result.system_prompt).toContain('当前任务范围：编辑该三维导演台，保留未涉及的场景内容。');
+    expect(result.first_message).toMatch(new RegExp(`^${message}\\n\\n<画布上下文>`));
+    expect(result.first_message).not.toContain('@[导演台]');
+    expect(result.first_message).not.toContain('当前任务范围');
+    const restored = await service.prepare(stage, {});
+    expect(restored.system_prompt).toContain('"nodeId":"stage-node"');
+    expect(restored.first_message).toBeUndefined();
+    expect((await service.prepare(rc, {})).system_prompt).not.toContain('<导演台上下文>');
   });
 
   it('reads the referenced director scene without embedding saved captures in model context', async () => {
@@ -97,17 +130,83 @@ describe('AgentPlatformService', () => {
     expect(stages.load).toHaveBeenCalledWith(rc.canvas_id, 'stage-node');
     expect(result.data).toMatchObject({ nodeId: 'stage-node', revision: 7, activeMode: 'static', mode: 'dynamic', objects: [{ id: 'dynamic-camera' }], captureCount: 1 });
     expect(result.data.assets).toHaveLength(1);
+    expect(result.data.motionLibrary).toMatchObject({ presetCount: 6, importedCount: 0, searchTool: 'stage_search_motions' });
     expect(result.content).not.toContain('data:image');
     expect(models.runtime).not.toHaveBeenCalled();
+  });
+
+  it('searches the director action presets and binds a returned running animation without requiring an upload', async () => {
+    const { service, stages } = setup();
+    const search = await service.tool(rc, 'stage_search_motions', { args: { nodeId: 'stage-node', query: '沿路径跑步' } }) as any;
+    expect(search.is_error).toBe(false);
+    expect(stages.load).toHaveBeenCalledWith(rc.canvas_id, 'stage-node');
+    expect(stages.listAssets).toHaveBeenCalledWith('motion');
+    const motion = search.data.items[0];
+    expect(motion).toMatchObject({ name: '沿路径跑步', source: 'preset' });
+    const result = await service.tool(rc, 'stage_apply_ops', { args: {
+      nodeId: 'stage-node', mode: 'dynamic', expectedRevision: 7,
+      operations: [{ op: 'upsert_object', object: { id: 'runner', type: 'character', name: '男性 · 标准', position: [0, 0, 0], actions: [{ id: 'run-1', name: motion.name, kind: motion.kind, start: 0, duration: motion.duration, motionAssetId: motion.motionAssetId, motionUrl: motion.motionUrl }] } }],
+    } }) as any;
+    expect(result.is_error).toBe(false);
+    const runner = stages.save.mock.calls[0][2].dynamicScene.objects.find((object: any) => object.id === 'runner');
+    expect(runner.actions[0]).toMatchObject({ motionAssetId: motion.id, motionUrl: `/api/motions/${motion.id}` });
+  });
+
+  it('rejects motion searches for inaccessible stages and invalid pagination', async () => {
+    const { service, stages } = setup();
+    stages.load.mockRejectedValueOnce(new Error('画布中的导演台不存在'));
+    const missing = await service.tool(rc, 'stage_search_motions', { args: { nodeId: 'missing' } }) as any;
+    expect(missing.is_error).toBe(true);
+    const invalid = await service.tool(rc, 'stage_search_motions', { args: { nodeId: 'stage-node', limit: 5000 } }) as any;
+    expect(invalid.is_error).toBe(true);
   });
 
   it('applies director edits with a scene revision and preserves the other mode and captures', async () => {
     const { service, stages, stageSnapshot } = setup();
     const result = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', mode: 'dynamic', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'dynamic-camera', position: [1, 2, 3] } }] } }) as any;
     expect(result.is_error).toBe(false);
-    expect(result.data).toMatchObject({ revision: 8, changes: 1, mode: 'dynamic' });
+    expect(result.data).toMatchObject({ revision: 8, changes: 1, mode: 'dynamic', activeMode: 'static' });
     expect(stages.save).toHaveBeenCalledWith(rc.canvas_id, 'stage-node', expect.objectContaining({ staticScene: stageSnapshot.staticScene, captures: stageSnapshot.captures }), 7, 'Agent 修改场景');
     expect(stages.save.mock.calls[0][2].dynamicScene.objects[0].position).toEqual([1, 2, 3]);
+  });
+
+  it('creates a playable camera motion in the dynamic scene and activates its timeline while preserving the static scene', async () => {
+    const { service, stages, stageSnapshot } = setup();
+    const motion = { id: 'orbit-1', name: '环绕角色', start: 0, duration: 10 };
+    const pose = { name: '坐姿', rotations: { hips: [0.2, 0, 0] } };
+    const result = await service.tool(rc, 'stage_apply_ops', { args: {
+      nodeId: 'stage-node', mode: 'dynamic', activate: true, expectedRevision: 7,
+      operations: [
+        { op: 'upsert_object', object: { id: 'dynamic-camera', cameraMotions: [motion], cameraKeyframes: { position: [
+          { time: 0, value: [0, 1.6, 3.5], motionId: motion.id },
+          { time: 5, value: [0, 1.6, -3.5], motionId: motion.id },
+          { time: 10, value: [0, 1.6, 3.5], motionId: motion.id },
+        ] } } },
+        { op: 'upsert_object', object: { id: 'seated-person', type: 'character', name: '男性 · 标准', position: [0, 0, 0], pose } },
+      ],
+    } }) as any;
+    expect(result.is_error).toBe(false);
+    expect(result.data).toMatchObject({ mode: 'dynamic', activeMode: 'dynamic', revision: 8 });
+    const saved = stages.save.mock.calls[0][2];
+    expect(saved.mode).toBe('dynamic');
+    expect(saved.objects).toEqual(saved.dynamicScene.objects);
+    expect(saved.activeCameraId).toBe('dynamic-camera');
+    expect(saved.staticScene).toEqual(stageSnapshot.staticScene);
+    expect(saved.captures).toEqual(stageSnapshot.captures);
+    expect(saved.objects[0].cameraMotions).toEqual([motion]);
+    expect(saved.objects[1].pose).toEqual(pose);
+  });
+
+  it('returns a recoverable error instead of reporting unplayable static animation as success', async () => {
+    const { service, stages } = setup();
+    const result = await service.tool(rc, 'stage_apply_ops', { args: {
+      nodeId: 'stage-node', expectedRevision: 7,
+      operations: [{ op: 'upsert_object', object: { id: 'camera-1', cameraKeyframes: { position: [{ time: 0, value: [0, 1.6, 4] }] } } }],
+    } }) as any;
+    expect(result.is_error).toBe(true);
+    expect(result.content).toContain('dynamic');
+    expect(result.content).toContain('activate');
+    expect(stages.save).not.toHaveBeenCalled();
   });
 
   it('rejects stale director writes and invalid scene operations without saving', async () => {
@@ -115,9 +214,67 @@ describe('AgentPlatformService', () => {
     const stale = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', expectedRevision: 6, operations: [{ op: 'delete_object', id: 'camera-1' }] } }) as any;
     expect(stale.is_error).toBe(true);
     expect(stale.content).toContain('重新读取');
+    expect(stale.tool_end.error_message).toBe(stale.content);
     const invalid = await service.tool(rc, 'stage_apply_ops', { args: { nodeId: 'stage-node', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'camera-1', opacity: 200 } }] } }) as any;
     expect(invalid.is_error).toBe(true);
     expect(stages.save).not.toHaveBeenCalled();
+  });
+
+  it('drains every accepted director save before ending a stopped run and fences new tools', async () => {
+    const { service, runtime, stages } = setup();
+    const started = [deferred(), deferred()];
+    const saved = [deferred(), deferred()];
+    let nextSave = 0;
+    stages.save.mockImplementation(async (_canvasId, _nodeId, snapshot, revision) => {
+      const index = nextSave++;
+      started[index].resolve();
+      await saved[index].promise;
+      return { snapshot, revision: revision + 1 };
+    });
+    const body = { args: { nodeId: 'stage-node', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'camera-1', position: [1, 2, 3] } }] } };
+    const first = service.tool(rc, 'stage_apply_ops', body, 'first');
+    const second = service.tool(rc, 'stage_apply_ops', body, 'second');
+    await Promise.all(started.map((gate) => gate.promise));
+    runtime.canUseStageTools.mockReturnValue(false);
+    let ended = false;
+    const ending = service.endRun(rc).then(() => { ended = true; });
+    for (const name of ['stage_get_state', 'stage_search_motions', 'stage_apply_ops']) {
+      expect(await service.tool(rc, name, body)).toMatchObject({ is_error: true });
+    }
+    expect(stages.load).toHaveBeenCalledTimes(2);
+    expect(stages.save).toHaveBeenCalledTimes(2);
+    expect(ended).toBe(false);
+    saved[0].resolve();
+    await first;
+    expect(ended).toBe(false);
+    saved[1].resolve();
+    await Promise.all([second, ending]);
+    expect(ended).toBe(true);
+    expect(await service.tool(rc, 'stage_apply_ops', body, 'first')).toMatchObject({ is_error: true });
+    expect(stages.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases director tool state after a failed save and permits the same run after resume', async () => {
+    const { service, runtime, stages } = setup();
+    const started = deferred();
+    const settled = deferred();
+    stages.save.mockImplementationOnce(async () => {
+      started.resolve();
+      await settled.promise;
+      throw new Error('save failed');
+    });
+    const body = { args: { nodeId: 'stage-node', expectedRevision: 7, operations: [{ op: 'upsert_object', object: { id: 'camera-1', position: [1, 2, 3] } }] } };
+    const saving = service.tool(rc, 'stage_apply_ops', body, 'same-call');
+    await started.promise;
+    runtime.canUseStageTools.mockReturnValue(false);
+    const ending = service.endRun(rc);
+    settled.resolve();
+    expect(await saving).toMatchObject({ is_error: true, content: 'save failed' });
+    await ending;
+    expect(await service.tool(rc, 'stage_apply_ops', body, 'same-call')).toMatchObject({ is_error: true });
+    runtime.canUseStageTools.mockReturnValue(true);
+    expect(await service.tool(rc, 'stage_apply_ops', body, 'same-call')).toMatchObject({ is_error: false });
+    expect(stages.save).toHaveBeenCalledTimes(2);
   });
 
   it('passes the Responses protocol to the agent runtime', async () => {
@@ -133,8 +290,30 @@ describe('AgentPlatformService', () => {
   it('converts the model settings context size from K to tokens', async () => {
     const { service, models } = setup();
     const [model] = await models.list();
-    models.list.mockResolvedValueOnce([{ ...model, params: { ...model.params, contextWindow: 128 } }]);
-    expect((await service.models())[0].context_window).toBe(131072);
+    for (const [contextWindow, expectedTokens] of [
+      [128, 131072],
+      [1024, 1048576],
+      [10000, 10240000],
+    ]) {
+      models.list.mockResolvedValueOnce([
+        { ...model, params: { ...model.params, contextWindow } },
+      ]);
+      expect((await service.models())[0].context_window).toBe(expectedTokens);
+    }
+  });
+
+  it('passes the converted context size into the agent runtime configuration', async () => {
+    const { service, models } = setup();
+    const runtime = await models.runtime('text-model', 'text');
+    models.runtime.mockResolvedValueOnce({
+      ...runtime,
+      params: JSON.stringify({ contextWindow: 10000, maxTokens: 40960 }),
+    });
+
+    const result = await service.prepare(rc, {});
+
+    expect(result.model.context_window).toBe(10240000);
+    expect(result.model.max_tokens).toBe(40960);
   });
 
   it('uses the shared skill directory when checking message references', async () => {

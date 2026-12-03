@@ -54,16 +54,23 @@ export function subscribeLiveAgentEvents(listener: LiveListener): () => void {
  */
 export const ADMIN_SESSION_SCOPE = "0";
 
+/** 会话列表的不可变作用域：同一画布上的每个导演台节点各自拥有一组会话。 */
+export function agentSessionScope(canvasId: string, stageNodeId?: string | null): string {
+  return stageNodeId ? `${canvasId}::stage:${stageNodeId}` : canvasId;
+}
+
 /** 一页回放最多拉多少页，防止服务端异常时死循环 */
 const MAX_REPLAY_PAGES = 50;
 
 type AgentStore = {
   /** 各画布的会话列表（最近更新的在前） */
   sessionsByCanvas: Record<string, AgentSessionDto[]>;
+  /** 按画布 / 导演台节点隔离的会话列表。sessionsByCanvas 保留给画布事件同步使用。 */
+  sessionsByScope: Record<string, AgentSessionDto[]>;
   /** 各会话的前端状态 */
   sessions: Record<string, AgentSessionState>;
   /** 加载画布上的会话列表 */
-  loadSessions: (canvasId: string) => Promise<AgentSessionDto[]>;
+  loadSessions: (canvasId: string, stageNodeId?: string) => Promise<AgentSessionDto[]>;
   /** 加载本人的后台助手会话（存在 ADMIN_SESSION_SCOPE 下） */
   loadAdminSessions: () => Promise<AgentSessionDto[]>;
   /** 把会话放进列表（新建、改名后） */
@@ -86,6 +93,18 @@ type AgentStore = {
   sync: (sessionId: string) => Promise<void>;
   /** 把 HTTP 返回的运行快照并进会话（发起、停止、继续之后，不必等事件） */
   ingestRun: (run: AgentRunDto) => void;
+  /** 立即显示一条等待服务端事件的用户消息，返回临时消息 id */
+  showOptimisticUser: (
+    sessionId: string,
+    text: string,
+    steer: boolean,
+    runId?: string,
+    pageContext?: import("@/api/agent/type").AdminPageContext,
+  ) => string;
+  /** 给临时用户消息绑定服务端运行 id */
+  bindOptimisticUser: (sessionId: string, optimisticId: string, runId: string) => void;
+  /** 请求失败时移除临时用户消息 */
+  clearOptimisticUser: (sessionId: string, optimisticId: string) => void;
   /** 把决定审批后 HTTP 返回的审批并进会话：只在本地还是待决定时才写，已经被事件更新过的不倒回去 */
   ingestApproval: (sessionId: string, approval: AgentApprovalDto) => void;
   /**
@@ -102,26 +121,50 @@ type AgentStore = {
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
   sessionsByCanvas: {},
+  sessionsByScope: {},
   sessions: {},
 
-  loadSessions: async (canvasId) => {
-    const list = await listAgentSessions(canvasId);
-    set((s) => ({ sessionsByCanvas: { ...s.sessionsByCanvas, [canvasId]: list } }));
+  loadSessions: async (canvasId, stageNodeId) => {
+    const list = await listAgentSessions(canvasId, stageNodeId);
+    const scope = agentSessionScope(canvasId, stageNodeId);
+    set((s) => ({
+      sessionsByScope: { ...s.sessionsByScope, [scope]: list },
+      ...(stageNodeId
+        ? {}
+        : { sessionsByCanvas: { ...s.sessionsByCanvas, [canvasId]: list } }),
+    }));
     return list;
   },
 
   loadAdminSessions: async () => {
     const list = await listAdminAssistantSessions();
-    set((s) => ({ sessionsByCanvas: { ...s.sessionsByCanvas, [ADMIN_SESSION_SCOPE]: list } }));
+    set((s) => ({
+      sessionsByScope: { ...s.sessionsByScope, [ADMIN_SESSION_SCOPE]: list },
+      sessionsByCanvas: { ...s.sessionsByCanvas, [ADMIN_SESSION_SCOPE]: list },
+    }));
     return list;
   },
 
   upsertSession: (session) =>
     set((s) => {
-      const list = s.sessionsByCanvas[session.canvas_id] ?? [];
+      const scope = agentSessionScope(session.canvas_id, session.stage_node_id);
+      const list = s.sessionsByScope[scope] ?? [];
       const rest = list.filter((x) => x.id !== session.id);
+      const sessionsByScope = {
+        ...s.sessionsByScope,
+        [scope]: [session, ...rest],
+      };
+      const sessionsByCanvas = { ...s.sessionsByCanvas };
+      if (!session.stage_node_id) {
+        const canvasList = sessionsByCanvas[session.canvas_id] ?? [];
+        sessionsByCanvas[session.canvas_id] = [
+          session,
+          ...canvasList.filter((x) => x.id !== session.id),
+        ];
+      }
       return {
-        sessionsByCanvas: { ...s.sessionsByCanvas, [session.canvas_id]: [session, ...rest] },
+        sessionsByScope,
+        sessionsByCanvas,
       };
     }),
 
@@ -130,10 +173,18 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const { [sessionId]: _removed, ...sessions } = s.sessions;
       return {
         sessions,
-        sessionsByCanvas: {
-          ...s.sessionsByCanvas,
-          [canvasId]: (s.sessionsByCanvas[canvasId] ?? []).filter((x) => x.id !== sessionId),
-        },
+        sessionsByCanvas: Object.fromEntries(
+          Object.entries(s.sessionsByCanvas).map(([key, list]) => [
+            key,
+            list.filter((x) => x.id !== sessionId),
+          ]),
+        ),
+        sessionsByScope: Object.fromEntries(
+          Object.entries(s.sessionsByScope).map(([key, list]) => [
+            key,
+            list.filter((x) => x.id !== sessionId),
+          ]),
+        ),
       };
     }),
 
@@ -142,17 +193,27 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (event.type === "session.titled") {
       const title = typeof event.data?.title === "string" ? event.data.title.trim() : "";
       /** 后台助手会话不绑画布：Go 推送和回放里零画布编成 null，归到后台作用域 */
-      const scope = event.canvas_id || ADMIN_SESSION_SCOPE;
       if (title)
         set((s) => {
-          const list = s.sessionsByCanvas[scope];
-          if (!list?.some((x) => x.id === event.session_id)) return s;
-          return {
-            sessionsByCanvas: {
-              ...s.sessionsByCanvas,
-              [scope]: list.map((x) => (x.id === event.session_id ? { ...x, title } : x)),
-            },
-          };
+          let changed = false;
+          const sessionsByScope = Object.fromEntries(
+            Object.entries(s.sessionsByScope).map(([scope, list]) => {
+              if (!list.some((x) => x.id === event.session_id)) return [scope, list];
+              changed = true;
+              return [
+                scope,
+                list.map((x) => (x.id === event.session_id ? { ...x, title } : x)),
+              ];
+            }),
+          );
+          if (!changed) return s;
+          const sessionsByCanvas = Object.fromEntries(
+            Object.entries(s.sessionsByCanvas).map(([scope, list]) => [
+              scope,
+              list.map((x) => (x.id === event.session_id ? { ...x, title } : x)),
+            ]),
+          );
+          return { sessionsByScope, sessionsByCanvas };
         });
       return;
     }
@@ -255,6 +316,44 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       };
     }),
 
+  showOptimisticUser: (sessionId, text, steer, runId, pageContext) => {
+    const optimisticId = `optimistic-${Date.now()}-${++optimisticUserSequence}`;
+    patchSession(sessionId, (x) => ({
+      ...x,
+      optimisticUsers: [
+        ...x.optimisticUsers,
+        { id: optimisticId, text, steer, ...(runId && { runId }), attachments: [], ...(pageContext && { pageContext }) },
+      ],
+    }));
+    return optimisticId;
+  },
+
+  bindOptimisticUser: (sessionId, optimisticId, runId) =>
+    patchSession(sessionId, (x) => ({
+      ...x,
+      optimisticUsers: x.optimisticUsers
+        .map((item) => (item.id === optimisticId ? { ...item, runId } : item))
+        .filter(
+          (item) =>
+            !(
+              item.id === optimisticId &&
+              x.events.some(
+                (event) =>
+                  event.type === "message.user" &&
+                  event.run_id === runId &&
+                  event.data?.steer !== true &&
+                  event.data?.text === item.text,
+              )
+            ),
+        ),
+    })),
+
+  clearOptimisticUser: (sessionId, optimisticId) =>
+    patchSession(sessionId, (x) => ({
+      ...x,
+      optimisticUsers: x.optimisticUsers.filter((item) => item.id !== optimisticId),
+    })),
+
   ingestApproval: (sessionId, approval) =>
     set((s) => {
       const current = s.sessions[sessionId] ?? emptySession();
@@ -308,6 +407,8 @@ function patchSession(sessionId: string, update: (state: AgentSessionState) => A
     sessions: { ...s.sessions, [sessionId]: update(s.sessions[sessionId] ?? emptySession()) },
   }));
 }
+
+let optimisticUserSequence = 0;
 
 /** 某轮运行当前的反馈，没有为 null */
 const feedbackOf = (sessionId: string, runId: string): AgentFeedback | null =>

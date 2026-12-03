@@ -1,12 +1,13 @@
 "use client";
 
-import { ComponentRef, Fragment, ReactNode, RefObject, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, ComponentRef, Fragment, ReactNode, RefObject, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, createPortal, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import {
   Environment,
   GizmoHelper,
   GizmoViewport,
   Grid,
+  Html,
   Lightformer,
   OrbitControls,
   TransformControls,
@@ -19,11 +20,12 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { CharacterPose, StageObject, StagePoint, StageSettings, StageTool } from "./types";
+import type { DirectorView } from "./camera-shots";
 import { PROCEDURAL_BY_NAME } from "./procedural-catalog";
 import { ProceduralModel } from "./procedural-model";
 import { retargetMotionClip } from "./motion";
 import { createBezierPath, getCameraTrackFrames, getCameraValue } from "./camera";
-import { applyObjectAppearance, getAnimatedStageObject, getAspectRatio, getDimensionScale, getLocalModelBounds, getPropBaseDimensions, isolateModelMaterials, navigateDirectorCamera } from "./scene-properties";
+import { applyObjectAppearance, applyPreviewCamera, getAnimatedStageObject, getDimensionScale, getLocalModelBounds, getPropBaseDimensions, isolateModelMaterials, navigateDirectorCamera, restoreDirectorCamera } from "./scene-properties";
 
 type OrbitControlsRef = ComponentRef<typeof OrbitControls>;
 type LabelRefs = RefObject<Map<string, HTMLDivElement>>;
@@ -40,9 +42,12 @@ type SceneProps = {
   simplifyCharacters?: boolean;
   onModelDimensions?: (id: string, dimensions: StagePoint) => void;
   onReady?: () => void;
+  onError?: (error: Error) => void;
   resetKey?: number;
   focusKey?: number;
-  onViewChange?: (view: { position: StagePoint; target: StagePoint; fov: number }) => void;
+  directorView?: DirectorView;
+  viewfinder?: { width: number; height: number };
+  onViewChange?: (view: DirectorView) => void;
   bottomOffset?: number;
   placing?: boolean;
   pathDraft?: { objectId: string; kind: "character" | "camera" | "target"; origin: StagePoint; points: StagePoint[] } | null;
@@ -68,6 +73,17 @@ type SceneProps = {
     onAngleChange: (angle: number) => void;
   } | null;
 };
+
+class SceneResourceBoundary extends Component<{ children: ReactNode; fallback: ReactNode; onError?: (error: Error) => void }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error) { this.props.onError?.(error); }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
+
+function ResourceWarning({ children }: { children: ReactNode }) {
+  return <Html center position={[0, 2.15, 0]} style={{ pointerEvents: "none" }}><div role="status" className="w-52 rounded-md border border-amber-300/20 bg-black/85 px-3 py-2 text-center text-xs text-amber-200">{children}</div></Html>;
+}
 
 function SceneLights({ settings }: { settings: StageSettings }) {
   const horizontal = THREE.MathUtils.degToRad(settings.mainLight.horizontal ?? -34);
@@ -102,26 +118,16 @@ function CameraModel({ target = [0, 1, 0], roll = 0 }: { target?: StagePoint; ro
     body.current.rotateZ(THREE.MathUtils.degToRad(roll));
   }, [target, roll]);
   return (
-    <>
-      <group ref={body}>
-        <mesh castShadow>
-          <boxGeometry args={[0.65, 0.42, 0.55]} />
-          <meshStandardMaterial color="#b9c0c7" metalness={0.65} roughness={0.3} />
-        </mesh>
-        <mesh position={[0, 0, -0.4]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.17, 0.22, 0.36, 24]} />
-          <meshStandardMaterial color="#353a40" metalness={0.8} roughness={0.25} />
-        </mesh>
-        <mesh position={[0, 0.32, 0]}>
-          <boxGeometry args={[0.28, 0.12, 0.22]} />
-          <meshStandardMaterial color="#69737e" />
-        </mesh>
-      </group>
-      <mesh position={[0, -0.55, 0]}>
-        <cylinderGeometry args={[0.035, 0.035, 0.7, 12]} />
-        <meshStandardMaterial color="#747b83" />
+    <group ref={body}>
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[0.5, 0.34, 0.4]} />
+        <meshStandardMaterial color="#aab1ba" metalness={0.35} roughness={0.4} />
       </mesh>
-    </>
+      <mesh position={[0, 0, -0.3]} rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.12, 0.14, 0.24, 32]} />
+        <meshStandardMaterial color="#303740" metalness={0.45} roughness={0.35} />
+      </mesh>
+    </group>
   );
 }
 
@@ -267,7 +273,7 @@ function PoseSkeleton({ root, selectedBone, onSelectBone, onPoseChange }: { root
 
 type ModelAppearance = { appearance?: Pick<StageObject, "color" | "opacity" | "dimensions">; onDimensions?: (dimensions: StagePoint) => void };
 
-function NormalizedModel({ model, name, mannequin = false, motion, motionTime = 0, pose, poseEditing = false, selectedBone, onSelectBone, onPoseChange, appearance, onDimensions }: { model: THREE.Object3D; name: string; mannequin?: boolean; motion?: THREE.Group; motionTime?: number } & PoseViewProps & ModelAppearance) {
+function NormalizedModel({ model, name, mannequin = false, motion, motionTime = 0, motionLoop = true, pose, poseEditing = false, selectedBone, onSelectBone, onPoseChange, appearance, onDimensions }: { model: THREE.Object3D; name: string; mannequin?: boolean; motion?: THREE.Group; motionTime?: number; motionLoop?: boolean } & PoseViewProps & ModelAppearance) {
   const normalized = useMemo(() => {
     const instance = cloneSkeleton(model);
     const disposeMaterials = isolateModelMaterials(instance);
@@ -287,7 +293,11 @@ function NormalizedModel({ model, name, mannequin = false, motion, motionTime = 
     const pickMeshes: THREE.Mesh[] = [];
     const restPositions: Record<string, StagePoint> = {};
     instance.traverse((child) => {
-      if (child instanceof THREE.Mesh) pickMeshes.push(child);
+      if (child instanceof THREE.Mesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+        pickMeshes.push(child);
+      }
       if (child instanceof THREE.Bone) restPositions[child.name] = child.position.toArray();
     });
     const bounds = new THREE.Box3().setFromObject(instance);
@@ -325,13 +335,22 @@ function NormalizedModel({ model, name, mannequin = false, motion, motionTime = 
   }, [mixer, motion, normalized]);
   useEffect(() => {
     if (!clipAction) return;
+    clipAction.setLoop(motionLoop ? THREE.LoopRepeat : THREE.LoopOnce, motionLoop ? Infinity : 1);
+    clipAction.clampWhenFinished = !motionLoop;
+  }, [clipAction, motionLoop]);
+  useEffect(() => {
+    if (!clipAction) return;
     clipAction.play();
     return () => { clipAction.stop(); };
   }, [clipAction]);
   useFrame(() => {
     if (!mixer || !clipAction) return;
     const duration = clipAction.getClip().duration;
-    if (duration > 0) clipAction.time = motionTime % duration;
+    if (duration > 0) {
+      clipAction.enabled = true;
+      clipAction.paused = false;
+      clipAction.time = motionLoop ? motionTime % duration : Math.min(motionTime, duration);
+    }
     mixer.update(0);
   });
   const previousPosePositions = useRef<Record<string, StagePoint>>({});
@@ -357,24 +376,26 @@ function ImportedModel({ object, currentTime, poseEditing, selectedBone, onSelec
   const motionUrl = action?.motionUrl ?? (action?.motionAssetId ? `/api/motions/${action.motionAssetId}` : undefined);
   const motionTime = action ? Math.max(0, currentTime - action.start) : 0;
   const poseProps = { pose: !motionUrl ? object.pose : undefined, poseEditing, selectedBone, onSelectBone, onPoseChange, appearance: object, onDimensions };
-  return object.modelFormat === "fbx" ? <FBXImportedModel url={object.modelUrl ?? ""} name={object.name} motionUrl={motionUrl} motionTime={motionTime} {...poseProps} /> : <GLTFImportedModel url={object.modelUrl ?? ""} name={object.name} motionUrl={motionUrl} motionTime={motionTime} {...poseProps} />;
+  return object.modelFormat === "fbx" ? <FBXImportedModel url={object.modelUrl ?? ""} name={object.name} motionUrl={motionUrl} motionTime={motionTime} motionLoop={action?.loop !== false} {...poseProps} /> : <GLTFImportedModel url={object.modelUrl ?? ""} name={object.name} motionUrl={motionUrl} motionTime={motionTime} motionLoop={action?.loop !== false} {...poseProps} />;
 }
 
-function FBXImportedModel({ url, name, motionUrl, motionTime = 0, ...poseProps }: { url: string; name: string; motionUrl?: string; motionTime?: number } & PoseViewProps & ModelAppearance) {
+function FBXImportedModel({ url, name, motionUrl, motionTime = 0, motionLoop = true, ...poseProps }: { url: string; name: string; motionUrl?: string; motionTime?: number; motionLoop?: boolean } & PoseViewProps & ModelAppearance) {
   const model = useFBX(url);
   const mannequin = url.endsWith("/xbot.fbx") || url.endsWith("/ybot.fbx");
-  if (motionUrl) return <Suspense fallback={<NormalizedModel model={model} name={name} mannequin={mannequin} {...poseProps} />}><FBXMotionModel model={model} name={name} mannequin={mannequin} motionUrl={motionUrl} motionTime={motionTime} {...poseProps} /></Suspense>;
+  const fallback = <NormalizedModel model={model} name={name} mannequin={mannequin} {...poseProps} />;
+  if (motionUrl) return <SceneResourceBoundary key={motionUrl} fallback={<>{fallback}<ResourceWarning>动作无法加载，暂以静态角色显示。请更换动作或导入 FBX。</ResourceWarning></>}><Suspense fallback={fallback}><FBXMotionModel model={model} name={name} mannequin={mannequin} motionUrl={motionUrl} motionTime={motionTime} motionLoop={motionLoop} {...poseProps} /></Suspense></SceneResourceBoundary>;
   return <NormalizedModel model={model} name={name} mannequin={mannequin} {...poseProps} />;
 }
 
-function FBXMotionModel({ model, name, mannequin, motionUrl, motionTime, ...poseProps }: { model: THREE.Group; name: string; mannequin: boolean; motionUrl: string; motionTime: number } & PoseViewProps & ModelAppearance) {
+function FBXMotionModel({ model, name, mannequin, motionUrl, motionTime, motionLoop, ...poseProps }: { model: THREE.Group; name: string; mannequin: boolean; motionUrl: string; motionTime: number; motionLoop?: boolean } & PoseViewProps & ModelAppearance) {
   const motion = useFBX(motionUrl);
-  return <NormalizedModel model={model} name={name} mannequin={mannequin} motion={motion} motionTime={motionTime} {...poseProps} />;
+  return <NormalizedModel model={model} name={name} mannequin={mannequin} motion={motion} motionTime={motionTime} motionLoop={motionLoop} {...poseProps} />;
 }
 
-function GLTFImportedModel({ url, name, motionUrl, motionTime = 0, ...poseProps }: { url: string; name: string; motionUrl?: string; motionTime?: number } & PoseViewProps & ModelAppearance) {
+function GLTFImportedModel({ url, name, motionUrl, motionTime = 0, motionLoop = true, ...poseProps }: { url: string; name: string; motionUrl?: string; motionTime?: number; motionLoop?: boolean } & PoseViewProps & ModelAppearance) {
   const model = useGLTF(url);
-  if (motionUrl) return <Suspense fallback={<NormalizedModel model={model.scene} name={name} {...poseProps} />}><FBXMotionModel model={model.scene} name={name} mannequin={false} motionUrl={motionUrl} motionTime={motionTime} {...poseProps} /></Suspense>;
+  const fallback = <NormalizedModel model={model.scene} name={name} {...poseProps} />;
+  if (motionUrl) return <SceneResourceBoundary key={motionUrl} fallback={<>{fallback}<ResourceWarning>动作无法加载，暂以静态角色显示。请更换动作或导入 FBX。</ResourceWarning></>}><Suspense fallback={fallback}><FBXMotionModel model={model.scene} name={name} mannequin={false} motionUrl={motionUrl} motionTime={motionTime} motionLoop={motionLoop} {...poseProps} /></Suspense></SceneResourceBoundary>;
   return <NormalizedModel model={model.scene} name={name} {...poseProps} />;
 }
 
@@ -682,9 +703,9 @@ function SelectableObject({
         onSelect?.(object.id);
       }}
     >
-      {simplifyCharacters && object.type === "character" ? <PropModel object={{ ...object, name: "简化人体", dimensions: object.dimensions ?? [0.46, 1.8, 0.42] }} /> : object.modelUrl ? <Suspense fallback={object.type === "character" ? null : <PropModel object={object} />}><ImportedModel object={object} currentTime={currentTime} poseEditing={boneEditing} selectedBone={selectedBone} onSelectBone={(boneName, rotation) => onSelectBone?.(object.id, boneName, rotation)} onPoseChange={(boneName, rotation, position) => onPoseChange?.(object.id, boneName, rotation, position)} onDimensions={reportDimensions} /></Suspense> : object.type === "camera" ? <CameraModel target={object.target} roll={object.roll} /> : object.type === "character" ? <PropModel object={object} onDimensions={reportDimensions}><CharacterModel name={object.name} /></PropModel> : <PropModel object={object} onDimensions={reportDimensions} />}
-      {selected && !preview && (
-        <mesh position={[0, object.type === "camera" ? -0.82 : 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      {simplifyCharacters && object.type === "character" ? <PropModel object={{ ...object, name: "简化人体", dimensions: object.dimensions ?? [0.46, 1.8, 0.42] }} /> : object.modelUrl ? <SceneResourceBoundary key={object.modelUrl} fallback={<><PropModel object={object}>{object.type === "character" && <CharacterModel name={object.name} />}</PropModel><ResourceWarning>模型无法加载，已显示占位模型。请更换模型资源。</ResourceWarning></>}><Suspense fallback={object.type === "character" ? null : <PropModel object={object} />}><ImportedModel object={object} currentTime={currentTime} poseEditing={boneEditing} selectedBone={selectedBone} onSelectBone={(boneName, rotation) => onSelectBone?.(object.id, boneName, rotation)} onPoseChange={(boneName, rotation, position) => onPoseChange?.(object.id, boneName, rotation, position)} onDimensions={reportDimensions} /></Suspense></SceneResourceBoundary> : object.type === "camera" ? <CameraModel target={object.target} roll={object.roll} /> : object.type === "character" ? <PropModel object={object} onDimensions={reportDimensions}><CharacterModel name={object.name} /></PropModel> : <PropModel object={object} onDimensions={reportDimensions} />}
+      {selected && !preview && object.type !== "camera" && (
+        <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.55, 0.58, 48]} />
           <meshBasicMaterial color="#70b7ff" transparent opacity={0.8} />
         </mesh>
@@ -719,10 +740,12 @@ function SelectableObject({
   );
 }
 
-function DirectorControls({ resetKey = 0, focusKey = 0, selected, placing = false, onViewChange }: { resetKey?: number; focusKey?: number; selected?: StageObject; placing?: boolean; onViewChange?: SceneProps["onViewChange"] }) {
+function DirectorControls({ resetKey = 0, focusKey = 0, selected, directorView, handledViewKeys, placing = false, onViewChange }: { resetKey?: number; focusKey?: number; selected?: StageObject; directorView?: DirectorView; handledViewKeys: RefObject<{ reset: number; focus: number }>; placing?: boolean; onViewChange?: SceneProps["onViewChange"] }) {
   const controls = useRef<OrbitControlsRef>(null);
   const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
   const invalidate = useThree((state) => state.invalidate);
+  const restoredCamera = useRef<THREE.Camera | null>(null);
   const pressedKeys = useRef(new Set<string>());
   const selectedRef = useRef(selected);
   const onViewChangeRef = useRef(onViewChange);
@@ -732,7 +755,7 @@ function DirectorControls({ resetKey = 0, focusKey = 0, selected, placing = fals
   }, [selected, onViewChange]);
   const emitView = useCallback(() => {
     const target = controls.current?.target;
-    if (!target) return;
+    if (!target || restoredCamera.current !== camera) return;
     onViewChangeRef.current?.({ position: camera.position.toArray(), target: target.toArray(), fov: camera instanceof THREE.PerspectiveCamera ? camera.fov : 50 });
   }, [camera]);
   useEffect(() => {
@@ -771,22 +794,31 @@ function DirectorControls({ resetKey = 0, focusKey = 0, selected, placing = fals
     emitView();
     invalidate();
   });
-  useEffect(() => {
-    camera.position.set(7, 5, 8);
-    camera.lookAt(0, 0.8, 0);
-    controls.current?.target.set(0, 0.8, 0);
+  useLayoutEffect(() => {
+    const reset = handledViewKeys.current.reset !== resetKey;
+    if (restoredCamera.current === camera && !reset) return;
+    const target = controls.current?.target;
+    if (!target) return;
+    restoreDirectorCamera(camera, target, size, reset ? undefined : directorView);
+    handledViewKeys.current.reset = resetKey;
+    restoredCamera.current = camera;
     controls.current?.update();
     emitView();
-  }, [camera, resetKey, emitView]);
+    invalidate();
+  }, [camera, directorView, emitView, handledViewKeys, invalidate, resetKey, size]);
   useEffect(() => {
+    if (handledViewKeys.current.focus === focusKey) return;
+    handledViewKeys.current.focus = focusKey;
     const object = selectedRef.current;
-    if (!focusKey || !object) return;
-    controls.current?.target.set(...object.position);
+    const target = controls.current?.target;
+    if (!focusKey || !object || !target) return;
+    target.set(...object.position);
     camera.position.set(object.position[0] + 3, object.position[1] + 2, object.position[2] + 4);
     controls.current?.update();
     emitView();
-  }, [camera, focusKey, emitView]);
-  return <OrbitControls ref={controls} makeDefault enabled={!placing} onChange={emitView} onEnd={emitView} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2.02} />;
+    invalidate();
+  }, [camera, focusKey, emitView, handledViewKeys, invalidate]);
+  return <OrbitControls ref={controls} makeDefault enabled={!placing} onChange={emitView} onEnd={emitView} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI} />;
 }
 
 function Exposure({ value }: { value: number }) {
@@ -797,23 +829,14 @@ function Exposure({ value }: { value: number }) {
   return null;
 }
 
-function PreviewCamera({ object }: { object?: StageObject }) {
+function PreviewCamera({ object, viewfinder }: { object?: StageObject; viewfinder?: SceneProps["viewfinder"] }) {
   const camera = useThree((state) => state.camera);
   const invalidate = useThree((state) => state.invalidate);
   const size = useThree((state) => state.size);
   useLayoutEffect(() => {
-    const position = object?.position ?? [0, 1.6, 4];
-    camera.position.set(...position);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(...(object?.target ?? [0, 1, 0]));
-    camera.rotateZ(THREE.MathUtils.degToRad(object?.roll ?? 0));
-    if (camera instanceof THREE.PerspectiveCamera) {
-      camera.fov = object?.fov ?? 50;
-      camera.aspect = getAspectRatio(object?.aspectRatio);
-      camera.updateProjectionMatrix();
-    }
+    applyPreviewCamera(camera, object, size, viewfinder);
     invalidate();
-  }, [camera, invalidate, object, size.width, size.height]);
+  }, [camera, invalidate, object, size.width, size.height, viewfinder]);
   return null;
 }
 
@@ -923,12 +946,15 @@ function SceneBackground({ background, onReady }: { background: NonNullable<Stag
   </mesh>;
 }
 
-function World({ settings, objects, selectedId, tool, preview = false, playing = false, currentTime = 0, simplifyCharacters = false, onModelDimensions, resetKey, focusKey, onViewChange, bottomOffset = 0, placing = false, pathDraft, showPath = true, onSelect, onTransform, onPlace, onAddAction, onStartPath, onPathPoint, poseMode, selectedBone, onSelectBone, onPoseChange, cameraPreset, labelRefs, onBackgroundReady }: SceneProps & { labelRefs: LabelRefs; onBackgroundReady?: () => void }) {
+function World({ settings, objects, selectedId, tool, preview = false, playing = false, currentTime = 0, simplifyCharacters = false, onModelDimensions, resetKey, focusKey, directorView, viewfinder, onViewChange, bottomOffset = 0, placing = false, pathDraft, showPath = true, onSelect, onTransform, onPlace, onAddAction, onStartPath, onPathPoint, poseMode, selectedBone, onSelectBone, onPoseChange, cameraPreset, labelRefs, onBackgroundReady }: SceneProps & { labelRefs: LabelRefs; onBackgroundReady?: () => void }) {
   const invalidate = useThree((state) => state.invalidate);
-  useEffect(() => invalidate(), [invalidate, settings, objects, selectedId, tool, preview, playing, currentTime, simplifyCharacters, resetKey, focusKey, bottomOffset, placing, pathDraft, showPath, poseMode, selectedBone, cameraPreset]);
+  const handledViewKeys = useRef({ reset: 0, focus: 0 });
+  useEffect(() => invalidate(), [invalidate, settings, objects, selectedId, tool, preview, playing, currentTime, simplifyCharacters, resetKey, focusKey, directorView, viewfinder, bottomOffset, placing, pathDraft, showPath, poseMode, selectedBone, cameraPreset]);
   const visibleObjects = objects.filter((object) => object.visible !== false);
   const animatedObjects = visibleObjects.map((object) => getAnimatedStageObject(object, currentTime));
   const selected = animatedObjects.find((object) => object.id === selectedId);
+  const sourceCamera = objects.find((object) => object.id === selectedId && object.type === "camera") ?? objects.find((object) => object.type === "camera");
+  const previewCamera = preview && sourceCamera ? getAnimatedStageObject(sourceCamera, currentTime) : undefined;
   return (
     <>
       <color attach="background" args={[settings.backgroundColor]} />
@@ -942,7 +968,7 @@ function World({ settings, objects, selectedId, tool, preview = false, playing =
           <meshStandardMaterial color={settings.groundColor} transparent opacity={THREE.MathUtils.clamp(settings.groundOpacity / 100, 0, 1)} depthWrite={false} roughness={1} metalness={0} />
         </mesh>
       )}
-      {settings.showGrid && !preview && (
+      {settings.showGrid && (!preview || viewfinder) && (
         <Grid position={[0, 0.02, 0]} args={[10, 10]} infiniteGrid cellSize={1} cellColor="#4a4a4a" sectionSize={5} sectionColor="#707070" fadeDistance={42} fadeStrength={1.5} />
       )}
       {placing && !preview && <GroundPlacement onPlace={onPlace} />}
@@ -955,9 +981,9 @@ function World({ settings, objects, selectedId, tool, preview = false, playing =
         <SelectableObject key={object.id} object={object} selected={!placing && object.id === selectedId} tool={tool} preview={preview} currentTime={currentTime} simplifyCharacters={simplifyCharacters} onModelDimensions={onModelDimensions} pathEditing={Boolean(pathDraft) || Boolean(cameraPreset)} placing={placing} onSelect={onSelect} onTransform={onTransform} onAddAction={onAddAction} onStartPath={onStartPath} poseMode={poseMode} selectedBone={selectedBone} onSelectBone={onSelectBone} onPoseChange={onPoseChange} />
       ))}
       {!preview && animatedObjects.filter((object) => object.type !== "camera" || object.id === selectedId).map((object) => <LabelProjection key={`label-${object.id}`} object={object} labelRefs={labelRefs} />)}
-      {preview ? <PreviewCamera object={selected?.type === "camera" ? selected : animatedObjects.find((object) => object.type === "camera")} /> : <DirectorControls resetKey={resetKey} focusKey={focusKey} selected={selected} placing={placing || Boolean(pathDraft) || Boolean(cameraPreset?.placingTarget)} onViewChange={onViewChange} />}
+      {preview ? <PreviewCamera object={previewCamera} viewfinder={viewfinder} /> : <DirectorControls resetKey={resetKey} focusKey={focusKey} selected={selected} directorView={directorView} handledViewKeys={handledViewKeys} placing={placing || Boolean(pathDraft) || Boolean(cameraPreset?.placingTarget)} onViewChange={onViewChange} />}
       {!preview && (
-        <GizmoHelper alignment="bottom-right" margin={[64, 64 + bottomOffset]}>
+        <GizmoHelper alignment="bottom-right" margin={[64, 128 + bottomOffset]}>
           <GizmoViewport axisColors={["#ed6464", "#70c795", "#6d85e8"]} labelColor="#171717" />
         </GizmoHelper>
       )}
@@ -1022,7 +1048,7 @@ export function StageScene(props: SceneProps) {
     <div className="relative size-full overflow-hidden">
       <Canvas
       frameloop={props.playing ? "always" : "demand"}
-      className={props.canvasClassName ?? (props.preview ? "stage-preview-canvas" : "stage-main-canvas")}
+      className={props.canvasClassName ?? (props.preview ? "stage-preview-canvas [&_canvas]:size-full!" : "stage-main-canvas")}
       shadows
       dpr={props.canvasClassName === "stage-export-canvas" ? 1 : [1, 1.5]}
       resize={{ offsetSize: props.canvasClassName === "stage-export-canvas" }}
@@ -1032,11 +1058,11 @@ export function StageScene(props: SceneProps) {
       onPointerMissed={() => props.onSelect?.("")}
     >
         <World {...props} labelRefs={labelRefs} onBackgroundReady={backgroundReady} />
-        {props.onReady && <Suspense key={resourceKey} fallback={null}>
+        {props.onReady && <SceneResourceBoundary key={resourceKey} fallback={null} onError={() => props.onError?.(new Error("导出资源加载失败，请更换无法加载的模型或动作后重试"))}><Suspense fallback={null}>
           {resources.fbx.map((url) => <PreloadFBX key={url} url={url} />)}
           {resources.gltf.map((url) => <PreloadGLTF key={url} url={url} />)}
           <SceneReady backgroundReady={!backgroundKey || loadedBackground === backgroundKey} onReady={props.onReady} />
-        </Suspense>}
+        </Suspense></SceneResourceBoundary>}
       </Canvas>
       {!props.preview && <div className="pointer-events-none absolute inset-0 z-[15] overflow-hidden">
         {props.objects.filter((object) => object.visible !== false && (object.type !== "camera" || object.id === props.selectedId)).map((object) => {

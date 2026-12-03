@@ -87,6 +87,48 @@ describe('genImage', () => {
     expect(JSON.parse(init?.body as string).size).toBe('1152x1536');
   });
 
+  it('fills the requested image count when the provider returns fewer images than requested', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch');
+    fetchMock
+      .mockResolvedValueOnce({
+        json: async () => ({ data: [{ url: 'first.png' }] }),
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ data: [{ url: 'second.png' }] }),
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ data: [{ url: 'third.png' }] }),
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ data: [{ url: 'fourth.png' }] }),
+      } as Response);
+
+    const result = await genImage({
+      message: [{ type: 'text', text: 'a cat' }],
+      config: { ratio: '', count: 4 },
+      runtimeModel: {
+        id: 'model-config-id',
+        provider: 'test-provider',
+        baseURL: 'https://example.com',
+        apiKey: 'test-key',
+        modelId: 'image-model',
+        params: '{}',
+      },
+    });
+
+    expect(result.content).toEqual([
+      { image: 'first.png' },
+      { image: 'second.png' },
+      { image: 'third.png' },
+      { image: 'fourth.png' },
+    ]);
+    expect(
+      fetchMock.mock.calls.map(
+        ([, init]) => JSON.parse(init?.body as string).n,
+      ),
+    ).toEqual([4, 1, 1, 1]);
+  });
+
   it('applies the configured resolution while preserving the aspect ratio', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
       json: jest.fn().mockResolvedValue({ data: [{ url: 'result.png' }] }),

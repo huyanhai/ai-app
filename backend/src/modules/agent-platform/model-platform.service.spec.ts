@@ -77,4 +77,39 @@ describe('ModelPlatformService', () => {
       output_tokens: 3,
     });
   });
+
+  it('logs sanitized details when the upstream request fails before a response', async () => {
+    const { service, platform, req, res } = setup();
+    const error = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('connection reset'), {
+        code: 'ECONNRESET',
+      }),
+    });
+    const logger = jest
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => {});
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(error);
+
+    await expect(
+      service.chatCompletions(
+        { run_id: 'run-1', model_key: 'model-1' } as any,
+        { messages: [], stream: true },
+        req,
+        res,
+      ),
+    ).rejects.toBe(error);
+
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringContaining('"cause_code":"ECONNRESET"'),
+    );
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringContaining('"run_id":"run-1"'),
+    );
+    expect(platform.settleModelCall).toHaveBeenCalledWith(
+      expect.anything(),
+      'call-id',
+      {},
+      'fetch failed',
+    );
+  });
 });

@@ -55,6 +55,7 @@ export interface CreateSessionRequest {
   title?: string;
   mode?: string;
   model_key?: string;
+  stage_node_id?: string;
 }
 
 export interface StartRunRequest {
@@ -93,10 +94,10 @@ export class AgentApiService {
     return (await this.#platform(() => this.#o.platform.models())) ?? [];
   }
 
-  async listSessions(userId: string, canvasId: string): Promise<SessionView[]> {
+  async listSessions(userId: string, canvasId: string, stageNodeId = ""): Promise<SessionView[]> {
     await this.#platform(() => this.#o.platform.checkCanvas(userId, canvasId));
     return this.#o.store
-      .listSessions(userId, canvasId)
+      .listSessions(userId, canvasId, stageNodeId)
       .filter((s) => s.mode !== "admin")
       .map((s) => sessionView(this.#o.codec, s));
   }
@@ -169,8 +170,9 @@ export class AgentApiService {
         req.mode === "drama" ? req.mode : undefined,
       ),
     );
-    // 每个画布最多 50 个会话，避免历史无限增长
-    if (this.#o.store.countSessions(userId, canvasId) >= MAX_SESSIONS_PER_CANVAS)
+    const stageNodeId = req.stage_node_id ?? "";
+    // 每个画布、导演台节点作用域最多 50 个会话，避免历史无限增长
+    if (this.#o.store.countSessions(userId, canvasId, stageNodeId) >= MAX_SESSIONS_PER_CANVAS)
       throw new AgentError(60010, 409, "这个画布的会话数量已达上限");
     const title = cleanTitle(req.title ?? "", "");
     // 创建时就给了标题是用户起的，不会被自动命名覆盖；没给才是草稿，等首轮结束后由模型命名
@@ -181,6 +183,7 @@ export class AgentApiService {
       titleSource: title ? "user" : "draft",
       mode: req.mode || "all",
       modelKey: req.model_key ?? "",
+      stageNodeId,
     });
     return sessionView(this.#o.codec, s);
   }
@@ -197,7 +200,7 @@ export class AgentApiService {
   /** 删除会话（软删除）。这个会话正占着画布时不允许，免得 Agent 往一个看不见的会话里继续写 */
   async deleteSession(userId: string, sessionId: string): Promise<void> {
     const sess = this.#session(userId, sessionId);
-    const active = this.#o.store.activeRun(sess.canvasId, userId);
+    const active = this.#o.store.activeRun(sess.canvasId, userId, sess.stageNodeId);
     if (active && active.sessionId === sessionId) throw Err.runActive();
     await this.#o.engine.cancelWatches(userId, sessionId).catch(() => {}); // 后台等待的监听任务一并收掉
     this.#o.store.deleteSession(userId, sessionId);

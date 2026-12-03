@@ -122,8 +122,9 @@ export default function GenerationDetailPage({ params }: { params: Promise<{ id:
       {job && <footer className="shrink-0 border-t border-white/5 bg-[#151515] px-5 py-4 lg:px-8">
         <GenerationComposer
           key={job.id}
+          workspaceId={job.workspaceId}
           initialValue={{ kind: job.kind, prompt: job.prompt, modelId: job.modelId, modelName: job.modelName, config: job.config, referenceUrl: job.referenceUrl }}
-          onCreated={(next) => router.push(`/generation/${next.id}`)}
+          onCreated={(next) => router.push(next.workspaceId ? `/home?workspace=${encodeURIComponent(next.workspaceId)}` : `/generation/${next.id}`)}
           className="mx-auto w-full max-w-6xl"
         />
       </footer>}

@@ -10,6 +10,7 @@ import type {
   TranscriptContext,
 } from '@earendil-works/pi-ai' with { 'resolution-mode': 'require' };
 import * as z from 'zod';
+import { contextWindowTokens } from '../context-window';
 import {
   AIMessage,
   fromPiMessages,
@@ -91,7 +92,7 @@ export class PiChatModel {
       reasoning: false,
       input: params.supportVision === true ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: Number(params.contextWindow ?? 128) * 1000,
+      contextWindow: contextWindowTokens(params.contextWindow),
       maxTokens: Number(params.maxTokens ?? 4096),
       samplingParams: options.modelKwargs as Model<Api>['samplingParams'],
     };

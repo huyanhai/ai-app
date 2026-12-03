@@ -8,6 +8,8 @@ export interface Session {
   id: string;
   userId: string;
   canvasId: string;
+  /** 导演台节点作用域；空字符串表示主画布会话 */
+  stageNodeId: string;
   title: string;
   /** 标题是谁起的：draft 草稿（首条消息截出来的）、llm 模型命名、user 用户手动起的 */
   titleSource: TitleSource;
@@ -26,6 +28,7 @@ export interface Run {
   sessionId: string;
   canvasId: string;
   userId: string;
+  stageNodeId: string;
   status: string;
   mode: string;
   budgetCredits: number;
@@ -78,6 +81,8 @@ export interface Approval {
 export interface NewSession {
   userId: string;
   canvasId: string;
+  /** 导演台节点作用域；空字符串表示主画布会话 */
+  stageNodeId?: string;
   title: string;
   /** 不传是草稿 */
   titleSource?: TitleSource;
@@ -89,6 +94,7 @@ export interface NewRun {
   sessionId: string;
   canvasId: string;
   userId: string;
+  stageNodeId?: string;
   status: string;
   mode: string;
   budgetCredits?: number;

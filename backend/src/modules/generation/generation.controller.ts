@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { GenerationService } from './generation.service';
 import { CreateGenerationDto } from './dto/create-generation.dto';
@@ -10,6 +10,16 @@ export class GenerationController {
   @Post()
   create(@Body() body: CreateGenerationDto) {
     return this.generation.create(body);
+  }
+
+  @Get()
+  list(@Query('workspace') workspaceId?: string) {
+    return this.generation.list(workspaceId);
+  }
+
+  @Get('workspaces')
+  workspaces() {
+    return this.generation.listWorkspaces();
   }
 
   @Get(':id')

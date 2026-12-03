@@ -102,7 +102,6 @@ const OUTPUT_TRUNCATED =
   "模型的回答被截断：达到了单次输出的上限（思考内容也占用这部分额度）。请把任务拆小一点再试，或请管理员调大这个模型的输出上限。";
 /** Pi 提交流式中间状态的最小间隔。每次提交是一次存储写入，所以不要太密；前端的增量就是按它出现的 */
 const PARTIAL_INTERVAL_MS = 100;
-const MAX_ERROR_CHARS = 200;
 const SETTLE_POLL_MS = 25;
 const SETTLE_POLL_MAX = 80;
 /** 审批已决定、占用了额度的状态：本轮已花积分里要算上它们的预估 */
@@ -322,7 +321,7 @@ export class AgentEngine {
   /** 会话 → 正在进行的交付：同一个会话的交付一个接一个，免得并发地开两轮 */
   readonly #wakeLocks = new Map<string, Promise<void>>();
   /** 整批已结束、但画布被占着没能交付的会话（会话 id → 用户和画布）：占着画布的运行一结束就再试 */
-  readonly #wakePending = new Map<string, { userId: string; canvasId: string }>();
+  readonly #wakePending = new Map<string, { userId: string; canvasId: string; stageNodeId: string }>();
   #models!: ReturnType<typeof createModelRegistry>;
   #toolsKey = "";
   #closing = false;
@@ -858,12 +857,12 @@ export class AgentEngine {
   }
 
   #failQueued(run: Run, sess: Session, cause: unknown): void {
-    const msg = truncate(String((cause as Error)?.message ?? cause), MAX_ERROR_CHARS);
+    const msg = String((cause as Error)?.message ?? cause);
     try {
       this.#o.store.updateRunIf(run.id, [...ACTIVE_STATUSES], {
         status: "failed",
         errorCode: "60005",
-        errorMessage: Err.unavailable().message,
+        errorMessage: msg,
         endedAt: this.#now(),
       });
       this.#emit(
@@ -1034,6 +1033,7 @@ export class AgentEngine {
       user_id: run.userId,
       session_id: sess.id,
       canvas_id: sess.canvasId,
+      ...(run.stageNodeId ? { stage_node_id: run.stageNodeId } : {}),
       mode: run.mode,
       model_key: sess.modelKey,
       selection,
@@ -1045,7 +1045,12 @@ export class AgentEngine {
   /** kickoff 返回 undefined 表示接手一个已经在 Pi 里的任务（启动恢复），没有新提交可等 */
   async #drive(a: Active, kickoff: () => Promise<Submission | undefined>): Promise<void> {
     try {
+      if (this.#o.store.getRun(a.run.userId, a.run.id).status === "canceled") return;
       const sub = await kickoff();
+      if (this.#o.store.getRun(a.run.userId, a.run.id).status === "canceled") {
+        await a.conv.abort(context);
+        return;
+      }
       await this.#untilQuiet(a);
       const rec = sub ? await sub.wait(context) : undefined;
       await this.#finalize(a, rec?.status === "unanswered" ? `运行中断：${rec.reason}` : undefined);
@@ -1058,7 +1063,7 @@ export class AgentEngine {
       if (!this.#closing) {
         await this.#drainActivity(a);
         await this.#release(a);
-        this.#wakeQueued(a.run.canvasId);
+        this.#wakeQueued(a.run.canvasId, a.run.stageNodeId);
       }
     }
   }
@@ -1169,10 +1174,7 @@ export class AgentEngine {
       fields = { status: "budget_exhausted", endedAt: this.#now() };
       extra = {};
     } else if (a.modelError || fallbackError) {
-      const msg = truncate(
-        a.modelError?.message || fallbackError || "模型调用失败",
-        MAX_ERROR_CHARS,
-      );
+      const msg = a.modelError?.message || fallbackError || "模型调用失败";
       fields = {
         status: "failed",
         errorCode: "agent_error",
@@ -1184,6 +1186,7 @@ export class AgentEngine {
       fields = { status: "succeeded", endedAt: this.#now() };
     }
     try {
+      if (a.rc.stage_node_id) await this.#o.platform.endRun(a.rc);
       const updated = store.updateRunIf(a.run.id, ["running"], fields);
       // 运行结束了还没读到的插话不会再被读到（Pi 默认把它们留在收件箱里等下一次输入，一并撤回，免得用户重发后读两遍）
       await this.#dropUnread(a.run, updated.status === "succeeded" ? "ended" : "failed", a);
@@ -1407,8 +1410,8 @@ export class AgentEngine {
     const reason = String((last as Error)?.message ?? last);
     return {
       status: "failed",
-      result: { error: truncate(reason, MAX_ERROR_CHARS) },
-      outcome_text: `用户已做出决定，但执行时出错：${truncate(reason, MAX_ERROR_CHARS)}。这次执行可能已经生效也可能没有，请先读取画布或任务确认现状，再决定要不要重做。`,
+      result: { error: reason },
+      outcome_text: `用户已做出决定，但执行时出错：${reason}。这次执行可能已经生效也可能没有，请先读取画布或任务确认现状，再决定要不要重做。`,
     };
   }
 
@@ -1501,29 +1504,56 @@ export class AgentEngine {
     return queued;
   }
 
+  canUseStageTools(userId: string, runId: string): boolean {
+    try {
+      const run = this.#o.store.getRun(userId, runId);
+      const active = this.#byRun.get(runId);
+      return run.status === "running" && !!active && !active.paused && !active.finishing;
+    } catch (error) {
+      if (error instanceof NotFoundError) return false;
+      throw error;
+    }
+  }
+
   async cancel(userId: string, runId: string): Promise<Run> {
     const store = this.#o.store;
     const run = this.#run(userId, runId);
-    try {
-      store.updateRunIf(runId, [...ACTIVE_STATUSES], { status: "canceled", endedAt: this.#now() });
-    } catch (e) {
-      if (e instanceof StateConflictError) throw Err.state(); // 刚好自己结束了：不覆盖真实结果
-      throw e;
+    const alreadyEnded = !isActive(run.status);
+    if (alreadyEnded && !run.stageNodeId) throw Err.state();
+    if (!alreadyEnded) {
+      try {
+        store.updateRunIf(runId, [...ACTIVE_STATUSES], { status: "canceled", endedAt: this.#now() });
+      } catch (e) {
+        if (e instanceof StateConflictError) throw Err.state(); // 刚好自己结束了：不覆盖真实结果
+        throw e;
+      }
+      store.expirePendingApprovals(runId);
     }
-    store.expirePendingApprovals(runId);
     const a = this.#byRun.get(runId);
     if (a) {
       a.paused = true;
       // 中止进行中的模型调用和工具；被中止的那次调用结算出来的用量、半截回答都在「已停止」之前落库
       await a.conv.abort(context).catch(() => {});
+      if (run.stageNodeId) await a.drive?.catch(() => {});
     }
+    if (run.stageNodeId) {
+      const rc = a?.rc ?? this.#rc(run, this.#session(userId, run.sessionId), []);
+      // HTTP 中止不会撤回平台已经开始的保存；接管前必须等它们完成。
+      await this.#o.platform.endRun(rc);
+    }
+    if (alreadyEnded && run.status !== "canceled") return store.getRun(userId, runId);
     // 没读到的插话（Pi 里排队的已被上面的中止撤回，等回答期间扣着的在引擎里）都不会再被读到，在「已停止」之前说清楚
     await this.#dropUnread(run, "canceled", a);
-    this.#emit(
-      { id: run.id, userId: run.userId, sessionId: run.sessionId, canvasId: run.canvasId },
-      "run.status",
-      statusEvent("canceled"),
+    const notified = run.stageNodeId && store.listRunEvents(runId).some((event) =>
+      event.type === "run.status" && (event.payload as { status?: string } | null)?.status === "canceled",
     );
+    if (!notified) {
+      this.#emit(
+        { id: run.id, userId: run.userId, sessionId: run.sessionId, canvasId: run.canvasId },
+        "run.status",
+        statusEvent("canceled"),
+      );
+    }
     return store.getRun(userId, runId);
   }
 
@@ -1916,12 +1946,12 @@ export class AgentEngine {
       .filter(([, b]) => b.state === "deliverable")
       .sort(([, a], [, b]) => a.createdAt - b.createdAt);
     if (ready.length === 0) return;
-    const active = this.#o.store.activeRun(sess.canvasId, sess.userId);
+    const active = this.#o.store.activeRun(sess.canvasId, sess.userId, sess.stageNodeId);
     if (active) {
       const a = this.#byRun.get(active.id);
       if (a && active.sessionId === sess.id && active.status === "running")
         return this.#wakeIntoRun(a, sess, ready, o);
-      this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId }); // 等占着画布的运行结束
+      this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId, stageNodeId: sess.stageNodeId }); // 等占着当前作用域的运行结束
       return;
     }
     return this.#wakeNewRun(sess, ready, o);
@@ -2031,7 +2061,7 @@ export class AgentEngine {
       });
     } catch (e) {
       if (e instanceof DuplicateError) {
-        this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId }); // 刚好有人开了运行
+        this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId, stageNodeId: sess.stageNodeId }); // 刚好有人开了运行
         return;
       }
       throw e;
@@ -2084,13 +2114,13 @@ export class AgentEngine {
       return true;
     });
     if (delivered) await this.#markBatches(sess, batchIds, "delivered", a.run.id, o);
-    else this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId });
+    else this.#wakePending.set(sess.id, { userId: sess.userId, canvasId: sess.canvasId, stageNodeId: sess.stageNodeId });
   }
 
   /** 一段运行结束、画布空出来了：之前因为画布被占而排队的交付再试一次 */
-  #wakeQueued(canvasId: string): void {
+  #wakeQueued(canvasId: string, stageNodeId = ""): void {
     for (const [sessionId, p] of [...this.#wakePending]) {
-      if (p.canvasId !== canvasId) continue;
+      if (p.canvasId !== canvasId || p.stageNodeId !== stageNodeId) continue;
       this.#wakePending.delete(sessionId);
       try {
         void this.#tryWake(this.#session(p.userId, sessionId));

@@ -30,6 +30,81 @@ const outputSize = (config?: StreamDto['config']) => {
   return `${Math.round(width * scale)}x${Math.round(height * scale)}`;
 };
 
+const requestImages = async ({
+  text,
+  sourceImages,
+  runtimeModel,
+  config,
+  count,
+}: {
+  text: string;
+  sourceImages: string[];
+  runtimeModel: RuntimeModel;
+  config?: StreamDto['config'];
+  count: number;
+}) => {
+  let response: Response;
+  if (config?.edit && sourceImages.length > 0) {
+    const form = new FormData();
+    form.append('model', runtimeModel.modelId);
+    form.append('prompt', text.trim());
+    form.append('n', String(count));
+    let size: string;
+    if (config?.outpaint) {
+      const [width, height] = (config.ratio || '1:1').split(':').map(Number);
+      const ratio = width / height;
+      size = ratio > 1 ? '1536x1024' : ratio < 1 ? '1024x1536' : '1024x1024';
+    } else {
+      size = outputSize(config);
+    }
+    console.log('image request', {
+      endpoint: 'edits',
+      model: runtimeModel.modelId,
+      size,
+      count,
+    });
+    form.append('size', size);
+    for (const [index, sourceImage] of sourceImages.entries()) {
+      const imageResponse = await fetch(sourceImage);
+      if (!imageResponse.ok)
+        throw new Error(`参考图片读取失败（${imageResponse.status}）`);
+      form.append('image', await imageResponse.blob(), `image-${index}.png`);
+    }
+    response = await fetch(`${runtimeModel.baseURL}/images/edits`, {
+      headers: { Authorization: `Bearer ${runtimeModel.apiKey}` },
+      method: 'POST',
+      body: form,
+    });
+  } else {
+    const size = outputSize(config);
+    console.log('image request', {
+      endpoint: 'generations',
+      model: runtimeModel.modelId,
+      size,
+      count,
+    });
+    response = await fetch(`${runtimeModel.baseURL}/images/generations`, {
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${runtimeModel.apiKey}`,
+      },
+      method: 'POST',
+      body: JSON.stringify({
+        model: runtimeModel.modelId,
+        prompt: text.trim(),
+        n: count,
+        size,
+      }),
+    });
+  }
+  const data = await response.json();
+  if (!Array.isArray(data?.data))
+    throw new Error(data?.error?.message || data?.message || '图片生成失败');
+  return data.data.map((item) => ({
+    image: item.url || `data:image/png;base64,${item.b64_json}`,
+  }));
+};
+
 const hasWrongRatio = async (image: string | undefined, ratio: string) => {
   if (!image) return false;
   try {
@@ -113,80 +188,20 @@ export async function genImage({
     const sourceImages = messages
       .filter((item) => 'image' in item)
       .map((item) => item.image as string);
+    const requestedCount = Math.max(
+      1,
+      Math.min(8, Math.floor(config?.count || 1)),
+    );
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      let response: Response;
-      if (config?.edit && sourceImages.length > 0) {
-        const form = new FormData();
-        form.append('model', runtimeModel.modelId);
-        form.append('prompt', text.trim());
-        form.append('n', String(config?.count || 1));
-        let size: string;
-        if (config?.outpaint) {
-          const [width, height] = (config.ratio || '1:1')
-            .split(':')
-            .map(Number);
-          const ratio = width / height;
-          size =
-            ratio > 1 ? '1536x1024' : ratio < 1 ? '1024x1536' : '1024x1024';
-        } else {
-          size = outputSize(config);
-        }
-        form.append('size', size);
-        console.log('image request', {
-          endpoint: 'edits',
-          model: runtimeModel.modelId,
-          size,
-          count: config?.count || 1,
-        });
-        for (const [index, sourceImage] of sourceImages.entries()) {
-          const imageResponse = await fetch(sourceImage);
-          if (!imageResponse.ok) {
-            throw new Error(`参考图片读取失败（${imageResponse.status}）`);
-          }
-          form.append(
-            'image',
-            await imageResponse.blob(),
-            `image-${index}.png`,
-          );
-        }
-        response = await fetch(`${runtimeModel.baseURL}/images/edits`, {
-          headers: { Authorization: `Bearer ${runtimeModel.apiKey}` },
-          method: 'POST',
-          body: form,
-        });
-      } else {
-        const size = outputSize(config);
-        console.log('image request', {
-          endpoint: 'generations',
-          model: runtimeModel.modelId,
-          size,
-          count: config?.count || 1,
-        });
-        response = await fetch(`${runtimeModel.baseURL}/images/generations`, {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${runtimeModel.apiKey}`,
-          },
-          method: 'POST',
-          body: JSON.stringify({
-            model: runtimeModel.modelId,
-            prompt: text.trim(),
-            n: config?.count || 1,
-            size,
-          }),
-        });
-      }
-      const data = await response.json();
-
-      if (!Array.isArray(data?.data)) {
-        throw new Error(
-          data?.error?.message || data?.message || '图片生成失败',
-        );
-      }
-
-      const content = data.data.map((item) => ({
-        image: item.url || `data:image/png;base64,${item.b64_json}`,
-      }));
+      const content = (
+        await requestImages({
+          text,
+          sourceImages,
+          runtimeModel,
+          config,
+          count: requestedCount,
+        })
+      ).slice(0, requestedCount);
       if (
         config?.ratio &&
         (await hasWrongRatio(content[0]?.image, config.ratio))
@@ -195,6 +210,21 @@ export async function genImage({
         throw new Error(
           `图片生成接口两次返回了错误比例，请重试或更换模型（目标比例 ${config.ratio}）`,
         );
+      }
+      while (content.length < requestedCount) {
+        const missing = requestedCount - content.length;
+        const next = await requestImages({
+          text,
+          sourceImages,
+          runtimeModel,
+          config,
+          count: 1,
+        });
+        if (!next.length)
+          throw new Error(
+            `图片生成接口只返回了 ${content.length}/${requestedCount} 张，请重试`,
+          );
+        content.push(...next.slice(0, missing));
       }
       return { content };
     }

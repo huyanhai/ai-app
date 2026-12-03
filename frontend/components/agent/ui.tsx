@@ -20,6 +20,7 @@ export function AgentPopover({
   align = "start",
   side = "bottom",
   className,
+  anchorClassName,
   disabled,
   open: controlledOpen,
   onOpenChange,
@@ -30,6 +31,7 @@ export function AgentPopover({
   align?: "start" | "end";
   side?: "top" | "bottom";
   className?: string;
+  anchorClassName?: string;
   disabled?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -60,7 +62,7 @@ export function AgentPopover({
   }, [open]);
 
   return (
-    <div ref={root} className="relative shrink-0 flex">
+    <div ref={root} className={cn("relative shrink-0 flex", anchorClassName)}>
       <button
         type="button"
         aria-label={label}

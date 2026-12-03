@@ -19,6 +19,15 @@ const fakeStream = (events: any[], result?: any) => {
 };
 
 describe('PiChatModel compatibility', () => {
+  it('converts configured context size from K to tokens', () => {
+    const model = createChatModel({
+      ...runtimeModel,
+      params: JSON.stringify({ contextWindow: 10_000 }),
+    });
+
+    expect(model.definition.contextWindow).toBe(10_240_000);
+  });
+
   it('invokes a model and converts the assistant response', async () => {
     const model = createChatModel(runtimeModel);
     const message = {

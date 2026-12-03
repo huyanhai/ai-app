@@ -332,3 +332,28 @@
   border: none;
   background: transparent;
 }
+
+@supports not selector(::-webkit-scrollbar) {
+  .stage-timeline-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.35) transparent;
+  }
+}
+
+.stage-timeline-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.stage-timeline-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.stage-timeline-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.35);
+}
+
+.stage-timeline-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.55);
+}

@@ -28,8 +28,8 @@ const canvasOperation = {
 };
 
 const point = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: '[x,y,z]，距离单位米；物体 rotation 单位度' };
-const stageMode = { type: 'string', enum: ['static', 'dynamic'], description: '独立的静态/动态场景；省略时编辑当前模式' };
-const keyframes = (vector: boolean, camera = false) => ({ type: 'array', items: object({ time: { type: 'number', description: '秒' }, value: vector ? point : { type: 'number' }, ...(camera ? { easing: { description: '本帧到下一帧的时间缓动，默认 linear；自定义为 [x1,y1,x2,y2]，各值 0–1', anyOf: [{ type: 'string', enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold'] }, { type: 'array', items: { type: 'number', minimum: 0, maximum: 1 }, minItems: 4, maxItems: 4 }] } } : {}) }, ['time', 'value']) });
+const stageMode = { type: 'string', enum: ['static', 'dynamic'], description: '独立的静态/动态场景；省略时使用当前模式。动画轨道只能写入 dynamic；mode 仅选择编辑目标，activate:true 才会切换当前预演。' };
+const keyframes = (vector: boolean, camera = false) => ({ type: 'array', items: object({ time: { type: 'number', description: '秒' }, value: vector ? point : { type: 'number' }, ...(camera ? { motionId: { type: 'string', description: '所属 cameraMotions 片段 ID，用于整体移动、删除运镜' }, easing: { description: '本帧到下一帧的时间缓动，默认 linear；自定义为 [x1,y1,x2,y2]，各值 0–1', anyOf: [{ type: 'string', enum: ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold'] }, { type: 'array', items: { type: 'number', minimum: 0, maximum: 1 }, minItems: 4, maxItems: 4 }] } } : {}) }, ['time', 'value']) });
 const stageObject = object({
   id: { type: 'string', description: '已有真实 ID；新对象自行取唯一的英文、数字、短横线 ID' },
   type: { type: 'string', enum: ['camera', 'character', 'prop'] }, name: { type: 'string' },
@@ -40,11 +40,13 @@ const stageObject = object({
   aspectRatio: { type: 'string', enum: ['1:1', '4:3', '3:4', '16:9', '9:16', '2.39:1'] },
   modelUrl: { type: 'string', description: '仅使用 stage_get_state 返回的资产 URL 或已有对象 URL；内置角色可省略' },
   modelFormat: { type: 'string', enum: ['fbx', 'glb', 'gltf'] },
-  cameraKeyframes: object({ position: keyframes(true, true), target: keyframes(true, true), fov: keyframes(false), roll: keyframes(false) }),
+  cameraKeyframes: object({ position: keyframes(true, true), target: keyframes(true, true), fov: keyframes(false, true), roll: keyframes(false, true) }),
+  cameraMotions: { type: 'array', description: '动态时间轴上的命名运镜片段；同时提供 cameraKeyframes，每帧 motionId 指向片段 id。', items: object({ id: { type: 'string' }, name: { type: 'string' }, start: { type: 'number', minimum: 0 }, duration: { type: 'number', minimum: 0.001 } }, ['id', 'name', 'start', 'duration']) },
+  pose: object({ name: { type: 'string' }, assetId: { type: 'string' }, motionUrl: { type: 'string' }, rotations: { type: 'object', additionalProperties: point }, positions: { type: 'object', additionalProperties: point } }, ['rotations']),
   characterKeyframes: object({ position: keyframes(true), rotation: keyframes(true), scale: keyframes(true) }),
   path: { type: 'array', items: point }, pathOrigin: point, pathAutoRotate: { type: 'boolean' }, pathActionId: { type: 'string' },
   cameraPath: { type: 'array', items: point }, targetPath: { type: 'array', items: point }, cameraPathOrigin: point, targetPathOrigin: point,
-  actions: { type: 'array', description: '动作必须引用真实导入的 motion 资产；仅移动物体可直接写 characterKeyframes', items: object({ id: { type: 'string' }, name: { type: 'string' }, kind: { type: 'string', enum: ['action', 'walk', 'run'] }, start: { type: 'number' }, duration: { type: 'number' }, motionAssetId: { type: 'string' }, motionUrl: { type: 'string' } }, ['id', 'name', 'kind', 'start', 'duration']) },
+  actions: { type: 'array', description: '通过 stage_search_motions 检索预设或导入动作，使用其真实 motionAssetId 或 motionUrl；kind 和 duration 可沿用检索结果。仅移动物体可直接写 characterKeyframes', items: object({ id: { type: 'string' }, name: { type: 'string' }, kind: { type: 'string', enum: ['action', 'walk', 'run'] }, start: { type: 'number' }, duration: { type: 'number' }, motionAssetId: { type: 'string' }, motionUrl: { type: 'string' } }, ['id', 'name', 'kind', 'start', 'duration']) },
 }, ['id']);
 const stageOperation = object({
   op: { type: 'string', enum: ['upsert_object', 'delete_object', 'update_settings', 'set_timeline'] },
@@ -57,7 +59,8 @@ const stageOperation = object({
 export const toolDeclarations: ToolDeclaration[] = [
   { name: 'canvas_get_state', label: '读取画布', verb: '读取', description: '读取当前画布；修改前必须读取。', parameters: object({ nodeIds: strings }), executor: 'server', scriptable: true },
   { name: 'stage_get_state', label: '读取导演台', verb: '读取', description: '读取指定导演台的真实场景、对象、时间轴、修订版本及可用资产/预设。对导演台操作前必须读取；静态和动态场景独立。', parameters: object({ nodeId: { type: 'string' }, mode: stageMode }, ['nodeId']), executor: 'server', scriptable: true },
-  { name: 'stage_apply_ops', label: '修改导演台', verb: '修改', description: '按修订版本原子修改导演台，最多 100 项。upsert_object 合并对象字段；新对象必须提供 id/type/name/position；delete_object 需 id；update_settings 需 patch；set_timeline 设置 duration/frameRate 或完整 shots。保留不涉及的对象、另一模式和截图。版本冲突后必须重新读取，不能盲写。', parameters: object({ nodeId: { type: 'string' }, expectedRevision: { type: 'integer', minimum: 0 }, mode: stageMode, operations: { type: 'array', minItems: 1, maxItems: 100, items: stageOperation } }, ['nodeId', 'expectedRevision', 'operations']), executor: 'server', scriptable: true },
+  { name: 'stage_search_motions', label: '搜索动作库', verb: '搜索', description: '搜索导演台添加动作面板内的全部内置预设和我的动作。按动作名称或描述搜索，如“跑”“行走”“跺脚”；返回真实 motionAssetId/motionUrl，可直接绑定到角色 actions。kind 是动作片段类型，奔跑名称不一定 kind=run，找奔跑应优先用 query。省略 query 可分页浏览。', parameters: object({ nodeId: { type: 'string' }, query: { type: 'string', maxLength: 300 }, kind: { type: 'string', enum: ['action', 'walk', 'run'] }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, ['nodeId']), executor: 'server', scriptable: true },
+  { name: 'stage_apply_ops', label: '修改导演台', verb: '修改', description: '按修订版本原子修改导演台，最多 100 项。upsert_object 合并对象字段；新对象必须提供 id/type/name/position；delete_object 需 id；update_settings 需 patch；set_timeline 设置 duration/frameRate 或完整 shots。动画必须编辑 mode=dynamic，完成时 activate=true 激活动态时间轴；static 不接受动画轨道。保留不涉及的对象、另一模式和截图。版本冲突后必须重新读取，不能盲写。', parameters: object({ nodeId: { type: 'string' }, expectedRevision: { type: 'integer', minimum: 0 }, mode: stageMode, activate: { type: 'boolean', description: 'true 时在本次修改后激活 mode 指定的场景，显示对应预演及时间轴；默认 false，不改变当前模式。不会复制或覆盖另一场景。' }, operations: { type: 'array', minItems: 1, maxItems: 100, items: stageOperation } }, ['nodeId', 'expectedRevision', 'operations']), executor: 'server', scriptable: true },
   { name: 'canvas_apply_ops', label: '修改画布', verb: '修改', description: '对画布做一批原子编辑，最多 30 项。create_node 用 kind=script/image/video/audio/character/group，tempId 供同批后续操作引用；group 需先创建，成员用 parentId 加入并使用组内相对坐标；update_node 修改标题、提示词和参数；move 移动；connect 连线。修改已有节点前必须先 canvas_get_state。', parameters: object({ ops: { type: 'array', minItems: 1, maxItems: 30, items: canvasOperation } }, ['ops']), executor: 'server', scriptable: true },
   { name: 'canvas_arrange', label: '整理布局', verb: '整理', description: '把节点排成一行、一列或网格。', parameters: object({ layout: { type: 'string', enum: ['row', 'column', 'grid'] }, nodeIds: strings, columns: { type: 'number' } }, ['layout']), executor: 'server', scriptable: true },
   { name: 'canvas_delete', label: '申请删除', verb: '删除', description: '申请删除节点，必须等待用户批准。', parameters: object({ nodeIds: strings, reason: { type: 'string' } }, ['nodeIds']), executor: 'server', scriptable: false },
@@ -71,7 +74,8 @@ export const toolDeclarations: ToolDeclaration[] = [
 ];
 
 export const systemPrompt = `你是画布创作 Agent。先理解用户目标，再读取画布，使用工具完成实际创作，而不只是给操作建议。
-用户引用导演台时，先 stage_get_state 读取该 nodeId 的场景和 revision，再 stage_apply_ops 用真实对象 ID 与 expectedRevision 完成布景、灯光、角色、道具、机位、关键帧或动态分镜修改。仅在用户要求的 static/dynamic 模式编辑，保留另一模式和已有截图；先查看可用资产及预设，不得编造模型、动作或背景 URL。物体位置和尺寸用米，旋转用度，关键帧时间用秒。动态分镜的 cameraId 必须指向动态场景内真实机位；没有动作资产时用关键帧做位移，明确动作素材限制。仅调整三维导演台或做几何预演时直接执行导演台工具，不受完整动画的草稿审批流程前置约束；不要创建文本节点代替真实三维场景编辑。
+用户引用导演台时，先 stage_get_state 读取该 nodeId 的场景和 revision，再 stage_apply_ops 用真实对象 ID 与 expectedRevision 完成布景、灯光、角色、道具、机位、关键帧或动态分镜修改。仅在用户要求的 static/dynamic 模式编辑，保留另一模式和已有截图；先查看可用资产及预设，不得编造模型、动作或背景 URL。角色动作应先 stage_search_motions 搜索添加动作面板的内置预设与我的动作，沿用返回的 motionAssetId/motionUrl，不能因 assets 没有上传的 motion 就断言动作库为空或要求用户导入；搜索不到时可换同义关键词或分页浏览。物体位置和尺寸用米，旋转用度，关键帧时间用秒。动态分镜的 cameraId 必须指向动态场景内真实机位；确实没有合适动作时才用关键帧做位移并明确骨骼动画的限制。仅调整三维导演台或做几何预演时直接执行导演台工具，不受完整动画的草稿审批流程前置约束；不要创建文本节点代替真实三维场景编辑。
+用户要求轨道动画、环绕运镜、关键帧动画或角色动作时，必须读取 mode=dynamic 并写入动态场景，即使当前停留在静态预演。若要求基于当前静态布景制作动画，先读取静态对象，再读取动态场景；用 upsert_object 复制本任务缺少的真实对象，保留角色 pose、模型、尺寸和环境，不要清空动态场景或覆盖无关对象。相机运镜需同时写 cameraMotions 命名片段与 cameraKeyframes，并用 motionId 关联；环绕坐标按目标中心和半径逐点计算，确保闭环。完成写入时设置 mode=dynamic、activate=true，使界面显示可播放时间轴；以工具返回的 activeMode 和重新读取的数据确认结果，不得把静态关键帧写入或文字描述当作可播放动画完成。
 修改画布前先 canvas_get_state；不要编造节点、模型或任务 ID。已有媒体不要覆盖，需要新版本时新建节点。
 写入图片、视频和音频节点的提示词必须使用中文，仅保留必要的英文专有名词；用户明确要求其他语言时才使用对应语言。
 剧本/文本节点只用于展示和编辑内容，不得与任何节点连线；参考关系只连接实际素材节点。

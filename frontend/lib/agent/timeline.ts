@@ -28,6 +28,8 @@ export type ToolCall = {
   status: "running" | "done" | "error" | "aborted";
   /** 一行摘要 */
   summary: string;
+  /** 工具执行失败时的完整错误文本；旧事件回退到摘要 */
+  errorMessage?: string;
   /** 它涉及的节点，点击后定位 */
   nodeIds: string[];
   /** codemode 的脚本源码与输出；旧事件和普通工具调用没有 */
@@ -412,6 +414,7 @@ export function buildTimelineBase(
           ...toolNames(d),
           status,
           summary: str(d.summary),
+          ...(str(d.error_message) && { errorMessage: str(d.error_message) }),
           nodeIds: strs(d.node_ids),
           ...(typeof d.script_output === "string" && { scriptOutput: d.script_output }),
           ...(d.script_output_truncated === true && { scriptOutputTruncated: true }),
@@ -529,6 +532,20 @@ export function buildTimelineBase(
     items.splice((lastAt.get(runId) ?? 0) + 1, 0, ...extra);
   }
 
+  // 普通消息应位于当前流式回复之前；插话则沿用事件队列末尾的位置。
+  for (const optimistic of state.optimisticUsers) {
+    if (optimistic.steer) continue;
+    items.push({
+      type: "user",
+      key: optimistic.id,
+      text: optimistic.text,
+      steer: false,
+      selection: [],
+      attachments: optimistic.attachments,
+      ...(optimistic.runId && { runId: optimistic.runId }),
+      ...(optimistic.pageContext && { pageContext: optimistic.pageContext }),
+    });
+  }
   const out = groupTools(items, summaries);
   const streamAt = out.length;
   // 还排着的插话放在最后。它的那一轮已经结束又没收到任何交代（事件丢了）：不能一直排队，按没读到处理
@@ -543,6 +560,21 @@ export function buildTimelineBase(
     }
   }
   for (const m of missed) m.item.resendable = m.after >= lastUserSeq;
+  // 发送接口准备期间先显示用户消息；服务端 message.user 到达后由 session state 去重。
+  for (const optimistic of state.optimisticUsers) {
+    if (!optimistic.steer) continue;
+    out.push({
+      type: "user",
+      key: optimistic.id,
+      text: optimistic.text,
+      steer: true,
+      selection: [],
+      attachments: optimistic.attachments,
+      queued: "waiting",
+      ...(optimistic.runId && { runId: optimistic.runId }),
+      ...(optimistic.pageContext && { pageContext: optimistic.pageContext }),
+    });
+  }
   return { items: out, streamAt, doneCount };
 }
 

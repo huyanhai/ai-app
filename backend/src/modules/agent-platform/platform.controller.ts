@@ -89,14 +89,14 @@ export class PlatformController {
   }
 
   @Delete('runs/:runId')
-  end(
+  async end(
     @Headers('x-agent-context') context: string,
     @Param('runId') runId: string,
   ) {
     const rc = decodeRunContext(context);
     if (rc.run_id !== runId)
       throw new BadRequestException('路径 run_id 与运行上下文不一致');
-    return ok(this.platform.endRun(rc));
+    return ok(await this.platform.endRun(rc));
   }
 
   @Post('runs/:runId/end')

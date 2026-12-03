@@ -44,6 +44,25 @@ state = applyAgentEvent(state, event(5, 'message.done', { text: state.stream.tex
 assert.equal(buildTimeline(state).filter(item => item.type === 'assistant').at(-1).key, liveKey, 'persisting a reply preserves its React key');
 assert.equal(base.items.find(item => item === oldAssistant).text, '**历史回复**', 'streaming never mutates cached history');
 
+let optimisticState = emptySession();
+optimisticState.optimisticUsers.push({
+  id: 'optimistic-1',
+  text: '立即显示',
+  steer: false,
+  attachments: [],
+});
+assert.equal(
+  buildTimeline(optimisticState).at(-1).text,
+  '立即显示',
+  'optimistic user message renders before the server event',
+);
+optimisticState = applyAgentEvent(optimisticState, event(1, 'message.user', { text: '立即显示' }));
+assert.equal(
+  buildTimeline(optimisticState).filter(item => item.type === 'user').length,
+  1,
+  'server event replaces the optimistic message',
+);
+
 let scriptState = emptySession();
 for (const e of [
   event(1, 'tool.start', { id: 'script-1', name: 'codemode', script_code: "return 'hello';", script_code_truncated: true }),

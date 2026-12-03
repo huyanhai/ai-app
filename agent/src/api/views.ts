@@ -18,6 +18,8 @@ export interface SessionView {
   last_seq: number;
   created_at: string;
   updated_at: string;
+  /** 仅导演台会话返回；缺省表示主画布，保持旧客户端契约兼容 */
+  stage_node_id?: string;
 }
 
 export function sessionView(c: IdCodec, s: Session): SessionView {
@@ -30,6 +32,7 @@ export function sessionView(c: IdCodec, s: Session): SessionView {
     last_seq: s.lastSeq,
     created_at: iso(s.createdAt),
     updated_at: iso(s.updatedAt),
+    ...(s.stageNodeId && { stage_node_id: s.stageNodeId }),
   };
 }
 

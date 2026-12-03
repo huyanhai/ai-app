@@ -20,6 +20,8 @@ export interface RunContext {
   user_id: string;
   session_id: string;
   canvas_id: string;
+  /** 导演台会话的目标节点，独立于用户消息传递 */
+  stage_node_id?: string;
   /** 任务模式，空按全能创作 */
   mode?: string;
   /** 本次运行的 Agent 模型 */
@@ -113,6 +115,7 @@ export type ToolEndEvent = {
   name: string;
   is_error: boolean;
   summary: string;
+  error_message?: string;
   label?: string;
   verb?: string;
 } & Record<string, unknown>;

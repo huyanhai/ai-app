@@ -5,9 +5,11 @@ export type GenerationConfig = {
   resolution?: string;
   count?: number;
   duration?: number;
+  referenceUrls?: string[];
 };
 
 export type GenerationInput = {
+  workspaceId?: string;
   kind: GenerationKind;
   prompt: string;
   modelId: string;
@@ -21,6 +23,15 @@ export type GenerationJob = GenerationInput & {
   status: "pending" | "running" | "succeeded" | "failed";
   urls: string[];
   error?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type GenerationWorkspaceSummary = {
+  id: string;
+  title: string;
+  previewUrl?: string;
+  previewKind?: GenerationKind;
   createdAt: string;
   updatedAt: string;
 };

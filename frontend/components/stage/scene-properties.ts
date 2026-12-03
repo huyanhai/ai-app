@@ -1,8 +1,9 @@
 import * as THREE from "three";
-import { createBezierPath, getCameraValue } from "./camera";
+import { createBezierPath, getCameraEasingProgress, getCameraValue } from "./camera";
 import { getCharacterValue } from "./character";
 import { PROCEDURAL_BY_NAME } from "./procedural-catalog";
 import type { AspectRatio, StageObject, StagePoint } from "./types";
+import type { DirectorView } from "./camera-shots";
 
 const GEOMETRY_DIMENSIONS: Record<string, StagePoint> = {
   简化人体: [0.46, 1.7, 0.42], 立方体: [1, 1, 1], 球体: [1, 1, 1], 长方体: [1.6, 1, 0.8],
@@ -38,6 +39,35 @@ export function getAspectRatio(value?: AspectRatio): number {
   return Number.isFinite(width / height) && width > 0 && height > 0 ? width / height : 16 / 9;
 }
 
+type ViewportSize = { width: number; height: number };
+
+export function applyPreviewCamera(camera: THREE.Camera, object: StageObject | undefined, size: ViewportSize, viewfinder?: ViewportSize) {
+  camera.position.set(...(object?.position ?? [0, 1.6, 4]));
+  camera.up.set(0, 1, 0);
+  camera.lookAt(...(object?.target ?? [0, 1, 0]));
+  camera.rotateZ(THREE.MathUtils.degToRad(object?.roll ?? 0));
+  if (!(camera instanceof THREE.PerspectiveCamera)) return;
+  camera.fov = object?.fov ?? 50;
+  if (viewfinder && viewfinder.width > 0 && viewfinder.height > 0 && size.width > 0 && size.height > 0) {
+    camera.setViewOffset(viewfinder.width, viewfinder.height, (viewfinder.width - size.width) / 2, (viewfinder.height - size.height) / 2, size.width, size.height);
+  } else {
+    camera.aspect = getAspectRatio(object?.aspectRatio);
+    camera.clearViewOffset();
+  }
+}
+
+export function restoreDirectorCamera(camera: THREE.Camera, target: THREE.Vector3, size: ViewportSize, view?: DirectorView) {
+  camera.up.set(0, 1, 0);
+  camera.position.set(...(view?.position ?? [7, 5, 8]));
+  target.set(...(view?.target ?? [0, 0.8, 0]));
+  camera.lookAt(target);
+  if (camera instanceof THREE.PerspectiveCamera) {
+    camera.fov = view?.fov ?? 50;
+    camera.aspect = Math.max(1, size.width) / Math.max(1, size.height);
+    camera.clearViewOffset();
+  }
+}
+
 export function getAnimatedStageObject(object: StageObject, time: number): StageObject {
   if (object.type === "camera") return {
     ...object,
@@ -58,8 +88,18 @@ export function getAnimatedStageObject(object: StageObject, time: number): Stage
   if (action.kind !== "action" && object.path) {
     const curve = createBezierPath([object.pathOrigin ?? object.position, ...object.path]);
     if (curve) {
-      const point = curve.getPoint(progress);
-      const tangent = curve.getTangent(progress);
+      const frames = [...(object.characterKeyframes?.position ?? [])].filter((frame) => object.pathActionId
+        ? action.id === object.pathActionId && frame.actionId === object.pathActionId
+        : frame.actionId ? frame.actionId === action.id : frame.time >= action.start && frame.time <= action.start + action.duration
+      ).sort((a, b) => a.time - b.time);
+      const index = frames.findIndex((frame, index) => index < frames.length - 1 && time >= frame.time && time < frames[index + 1].time);
+      const from = frames[index];
+      const to = frames[index + 1];
+      const pathTime = from?.easing !== undefined && to
+        ? from.time + (to.time - from.time) * getCameraEasingProgress(from.easing, (time - from.time) / (to.time - from.time)) : time;
+      const pathProgress = THREE.MathUtils.clamp((pathTime - action.start) / Math.max(action.duration, 0.0001), 0, 1);
+      const point = curve.getPoint(pathProgress);
+      const tangent = curve.getTangent(pathProgress);
       const bounce = object.type === "character" ? Math.abs(Math.sin(time * (action.kind === "run" ? 12 : 7))) * 0.035 : 0;
       return { ...animated, position: [point.x, point.y + bounce, point.z], rotation: object.pathAutoRotate ? [animated.rotation[0], Math.atan2(tangent.x, tangent.z), animated.rotation[2]] : animated.rotation };
     }

@@ -23,8 +23,9 @@ import type {
   DecideAgentApprovalReq,
   SetAgentFeedbackReq,
 } from "@/api/agent/type";
+import { useModelStore } from "@/store/model-store";
 import { useAgentSettings } from "@/store/agent-settings";
-import { ADMIN_SESSION_SCOPE, useAgentStore } from "@/store/agent";
+import { ADMIN_SESSION_SCOPE, agentSessionScope, useAgentStore } from "@/store/agent";
 import { visibleSessions } from "@/lib/agent/drama";
 import { activeRunId, emptySession } from "@/lib/agent/session-state";
 import { buildRunStrip, buildStatusLine, buildTimelineBase, withTimelineStream } from "@/lib/agent/timeline";
@@ -45,18 +46,27 @@ const DEFAULT_MODE: AgentMode = "all";
 /** 可用的 Agent 模型：打开浮窗时拉一次；没有已发布的模型时入口按钮变淡 */
 export function useAgentModels() {
   const [models, setModels] = useState<AgentModelDto[] | null>(null);
+  const configuredModels = useModelStore((s) => s.models);
   useEffect(() => {
     let active = true;
-    void getAgentModels()
-      .then((list) => active && setModels(list))
-      .catch((error) => {
-        if (active) setModels([]);
-        reportError(error);
-      });
+    const load = () => {
+      void getAgentModels()
+        .then((list) => active && setModels(list))
+        .catch((error) => {
+          if (active) setModels((current) => current ?? []);
+          reportError(error);
+        });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    load();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [configuredModels]);
   return models;
 }
 
@@ -74,6 +84,7 @@ export function useAgentController({
   getViewport,
   mode = DEFAULT_MODE,
   pageContext,
+  stageNodeId,
 }: {
   canvasId: string;
   models: AgentModelDto[];
@@ -83,10 +94,13 @@ export function useAgentController({
   mode?: AgentMode;
   /** 后台助手（mode 为 admin）：发起运行时带上的页面上下文，没有为 undefined；其他入口忽略 */
   pageContext?: AdminPageContext;
+  /** 导演台节点作用域；主画布和不同导演台的对话完全隔离 */
+  stageNodeId?: string;
 }) {
   const admin = mode === "admin" && canvasId === ADMIN_SESSION_SCOPE;
   const settings = useAgentSettings();
-  const allSessions = useAgentStore((s) => s.sessionsByCanvas[canvasId]) ?? NO_SESSIONS;
+  const sessionScope = agentSessionScope(canvasId, stageNodeId);
+  const allSessions = useAgentStore((s) => s.sessionsByScope[sessionScope]) ?? NO_SESSIONS;
   const sessions = useMemo(() => visibleSessions(allSessions, mode), [allSessions, mode]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -94,15 +108,16 @@ export function useAgentController({
   const [hiddenPlans, setHiddenPlans] = useState<ReadonlySet<string>>(new Set());
   /** 已经撤销过的运行（撤销在服务端只能做一次） */
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
-  const state =
-    useAgentStore((s) => (sessionId ? s.sessions[sessionId] : undefined)) ?? emptySession();
   const session = sessions.find((s) => s.id === sessionId) ?? null;
+  // 作用域切换时，重置 effect 可能还未执行；此时不展示上一作用域的历史、运行和审批状态。
+  const state =
+    useAgentStore((s) => (session ? s.sessions[session.id] : undefined)) ?? emptySession();
   const sendingRef = useRef(false);
   /** 本机发起的运行带的页面上下文（运行 id → 上下文）：事件里没带 page_context 时，消息下面的引用靠它 */
   const [sentContexts, setSentContexts] = useState<Record<string, AdminPageContext>>({});
   /** 画布上的会话列表拿到了（成功或失败都算）：之前正文区不该闪出「空会话」 */
-  const [loadedCanvas, setLoadedCanvas] = useState<string | null>(null);
-  const listLoaded = loadedCanvas === canvasId;
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
+  const listLoaded = loadedScope === sessionScope;
 
   const modelKey = models.some((m) => m.key === settings.modelKey)
     ? settings.modelKey
@@ -111,6 +126,12 @@ export function useAgentController({
   /** 切到一个会话：先放上去，再取最新一页聊天记录（加载过的不重复取）；更早的往上翻时再取 */
   const openSession = useCallback(
     (target: AgentSessionDto | null) => {
+      if (
+        target &&
+        (target.canvas_id !== canvasId ||
+          (target.stage_node_id ?? null) !== (stageNodeId ?? null))
+      )
+        return;
       setSessionId(target?.id ?? null);
       if (target) {
         const loading = useAgentStore.getState().loadLatest(target.id);
@@ -120,27 +141,33 @@ export function useAgentController({
           : loading.then(() => useAgentStore.getState().loadWatches(target.id)));
       }
     },
-    [admin],
+    [admin, canvasId, stageNodeId],
   );
+
+  // 作用域切换时先清掉旧会话，避免异步列表加载期间短暂显示或操作另一块导演台的运行。
+  useEffect(() => {
+    setSessionId(null);
+    setLoadedScope(null);
+  }, [sessionScope]);
 
   // 打开画布：拉会话列表，默认接着最近的一个
   useEffect(() => {
     let active = true;
     const store = useAgentStore.getState();
-    void (admin ? store.loadAdminSessions() : store.loadSessions(canvasId))
+    void (admin ? store.loadAdminSessions() : store.loadSessions(canvasId, stageNodeId))
       .then((list) => {
         if (!active) return;
-        setLoadedCanvas(canvasId);
+        setLoadedScope(sessionScope);
         openSession(visibleSessions(list, mode)[0] ?? null);
       })
       .catch((error) => {
-        if (active) setLoadedCanvas(canvasId);
+        if (active) setLoadedScope(sessionScope);
         reportError(error);
       });
     return () => {
       active = false;
     };
-  }, [admin, canvasId, mode, openSession]);
+  }, [admin, canvasId, mode, openSession, sessionScope, stageNodeId]);
 
   /** 正在打开：会话列表或这个会话最近一页聊天记录还在加载（新建的会话没有历史，不算） */
   const opening =
@@ -172,7 +199,7 @@ export function useAgentController({
   }, [state.events, state.runs]);
   const timelineBase = useMemo(
     () => buildTimelineBase(state, sentContexts),
-    [state.events, state.runs, state.approvals, sentContexts],
+    [state.events, state.optimisticUsers, state.runs, state.approvals, sentContexts],
   );
   const timeline = useMemo(() => withTimelineStream(timelineBase, state.stream), [timelineBase, state.stream]);
   const strip = useMemo(() => buildRunStrip(state, hiddenPlans), [state.events, state.runs, state.plans, hiddenPlans]);
@@ -209,11 +236,22 @@ export function useAgentController({
     if (session) return session;
     const created = admin
       ? await createAdminAssistantSession({ model_key: modelKey || undefined })
-      : await createAgentSession(canvasId, { mode, model_key: modelKey || undefined });
+      : await createAgentSession(canvasId, {
+          mode,
+          model_key: modelKey || undefined,
+          ...(stageNodeId && { stage_node_id: stageNodeId }),
+        });
+    if (
+      !admin &&
+      (created.canvas_id !== canvasId ||
+        (created.stage_node_id ?? null) !== (stageNodeId ?? null))
+    ) {
+      throw new Error("Agent 会话作用域不匹配");
+    }
     useAgentStore.getState().upsertSession(created);
     setSessionId(created.id);
     return created;
-  }, [admin, canvasId, mode, modelKey, session]);
+  }, [admin, canvasId, mode, modelKey, session, stageNodeId]);
 
   /** 对审批做决定；接口失败的提示由全局请求拦截器弹出，返回是否成功 */
   const decide = useCallback(
@@ -224,7 +262,7 @@ export function useAgentController({
       }
       try {
         const decided = await decideAgentApproval(approvalId, req);
-        if (sessionId && decided?.id) {
+        if (sessionId && decided?.id && sessions.some((item) => item.id === sessionId)) {
           useAgentStore.getState().ingestApproval(sessionId, decided);
         }
         return "ok";
@@ -247,7 +285,7 @@ export function useAgentController({
         return "failed";
       }
     },
-    [sessionId, state.approvals],
+    [sessionId, sessions, state.approvals],
   );
 
   /**
@@ -262,17 +300,33 @@ export function useAgentController({
       if (!message || sendingRef.current) return false;
       sendingRef.current = true;
       setSending(true);
+      let optimisticId: string | null = null;
+      let optimisticSessionId: string | null = sessionId;
       try {
         if (activeRun) {
+          if (sessionId) {
+            optimisticId = useAgentStore
+              .getState()
+              .showOptimisticUser(sessionId, message, true, activeRun);
+          }
           if (
             pending?.kind === "ask" &&
             (await decide(pending.id, { decision: "reject" })) !== "ok"
-          )
+          ) {
+            if (sessionId && optimisticId)
+              useAgentStore.getState().clearOptimisticUser(sessionId, optimisticId);
             return false;
+          }
           await interjectAgentRun(activeRun, message, attachments);
+          if (sessionId) void useAgentStore.getState().sync(sessionId).catch(() => {});
           return true;
         }
         const target = await ensureSession();
+        optimisticSessionId = target.id;
+        const pendingId = useAgentStore
+          .getState()
+          .showOptimisticUser(target.id, message, false, undefined, admin ? pageContext : undefined);
+        optimisticId = pendingId;
         const run = await startAgentRun(target.id, {
           message,
           mode,
@@ -283,9 +337,16 @@ export function useAgentController({
           ...(admin && pageContext && { page_context: pageContext }),
         });
         if (admin && pageContext) setSentContexts((prev) => ({ ...prev, [run.id]: pageContext }));
-        useAgentStore.getState().ingestRun(run);
+        const store = useAgentStore.getState();
+        store.bindOptimisticUser(target.id, pendingId, run.id);
+        store.ingestRun(run);
+        void store.sync(target.id).catch(() => {});
         return true;
       } catch (error) {
+        if (optimisticId) {
+          if (optimisticSessionId)
+            useAgentStore.getState().clearOptimisticUser(optimisticSessionId, optimisticId);
+        }
         reportError(error);
         return false;
       } finally {
@@ -293,27 +354,29 @@ export function useAgentController({
         setSending(false);
       }
     },
-    [activeRun, admin, decide, ensureSession, getViewport, mode, modelKey, pageContext, pending],
+    [activeRun, admin, canvasId, decide, ensureSession, getViewport, mode, modelKey, pageContext, pending, sessionId],
   );
 
-  const stop = useCallback(async () => {
-    if (!activeRun) return;
+  const stop = useCallback(async (runId = activeRun) => {
+    if (!runId) return true;
     try {
-      useAgentStore.getState().ingestRun(await cancelAgentRun(activeRun));
+      useAgentStore.getState().ingestRun(await cancelAgentRun(runId));
+      return true;
     } catch (error) {
       reportError(error);
-      // 全局提示已经弹了
+      return false;
     }
   }, [activeRun]);
 
   const resume = useCallback(async (runId: string) => {
+    if (!sessionId || !state.runs[runId]) return;
     try {
       useAgentStore.getState().ingestRun(await resumeAgentRun(runId));
     } catch (error) {
       reportError(error);
       // 全局提示已经弹了
     }
-  }, []);
+  }, [sessionId, state.runs]);
 
   const retry = useCallback(async (runId: string) => {
     if (
@@ -397,13 +460,13 @@ export function useAgentController({
       useAgentStore.getState().removeSession(canvasId, target.id);
       if (target.id === sessionId) {
         const rest = visibleSessions(
-          useAgentStore.getState().sessionsByCanvas[canvasId] ?? [],
+          useAgentStore.getState().sessionsByScope[sessionScope] ?? [],
           mode,
         ).filter((s) => s.id !== target.id);
         openSession(rest[0] ?? null);
       }
     },
-    [canvasId, mode, openSession, sessionId],
+    [canvasId, mode, openSession, sessionId, sessionScope],
   );
 
   const hidePlan = useCallback(
